@@ -90,6 +90,12 @@ RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip \
         pyzmq sentencepiece setproctitle tabulate tiktoken uvloop watchfiles && \
     python3 -c 'import einops, fastapi, msgspec, orjson, setproctitle, zmq; import radix_transfer_plugins.stashes.token_output'
 
+# Install the release-pinned FT wheel for the independent-DP training path.
+RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip \
+    grep '^torchft-nightly==' /tmp/miles-upstream-requirements.txt > /tmp/torchft-requirement.txt && \
+    pip install --index-url https://pypi.org/simple --constraint /tmp/ppu-runtime-constraints.txt -r /tmp/torchft-requirement.txt && \
+    python3 -c 'from torchft.process_group import ProcessGroupGloo, ProcessGroupNCCL; from torchft.checkpointing.pg_transport import PGTransport'
+
 # =====================================================================
 # Step 6: Official Miles Router and Gateway release artifacts
 # =====================================================================
