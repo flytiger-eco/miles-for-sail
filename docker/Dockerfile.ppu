@@ -268,7 +268,18 @@ RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip \
         'flash-attn==2.8.2+v0.2.0.ppu2.2.1' 'flash-attn-3==3.0.0+v0.2.0.ppu2.2.1' \
         'flash-mla==2.1.0+v1.1.0.ppu2.2.1' 'apex==24.4.1+v0.1.0.ppu2.2.0' \
         'causal-conv1d==1.7.0+v0.1.0.ppu2.2.0' 'mamba-ssm==2.3.1+v0.1.0.ppu2.2.0' \
-        'fast-hadamard-transform==1.1.0.post2+v0.1.0.ppu2.2.0' 'nvidia-modelopt[torch]==0.47.0'
+        'fast-hadamard-transform==1.1.0.post2+v0.1.0.ppu2.2.0'
+
+# The 2026-11-30 modelopt re-upload ships a ce wheel while its sdist still declares
+# edition oe, so the thin installer's strategy match fails; install the wheel directly.
+RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip \
+    set -eu; \
+    modelopt_wheel=nvidia_modelopt-0.47.0+cu130torch2.13.0ubuntu2404ce-cp312-cp312-linux_x86_64.whl; \
+    curl -fsSL -o "/tmp/$modelopt_wheel" "https://pkg.flytiger-eco.com/artifactory/pypi_generic/nvidia_modelopt/0.47.0%2Bv0.1.0.ppu2.2.1/$modelopt_wheel"; \
+    printf '%s  %s\n' 6e404c664b172a332beb3c0f975fe0d39653c60fad2b3a3986baab1910304c2d "/tmp/$modelopt_wheel" | sha256sum -c -; \
+    python3 -m pip install --index-url "$PPU_PIP_INDEX" \
+        --constraint /tmp/ppu-runtime-constraints.txt "/tmp/$modelopt_wheel"; \
+    python3 -c 'from importlib.metadata import version; assert version("nvidia-modelopt") == "0.47.0+v0.1.0.ppu2.2.1"; import modelopt.torch.quantization'
 
 # The FlyTiger sdist emits a wheel named mooncake-transfer-engine in its metadata.
 # Rebuild the index artifact on each uncached layer to avoid pip rejecting its cached wheel.
