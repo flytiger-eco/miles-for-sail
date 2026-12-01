@@ -301,4 +301,13 @@ RUN bash -e -c 'source "${PPU_SDK:-/usr/local/PPU_SDK}/envsetup.sh" ppu; \
 # update_weights + memory resume segfaults, verified on 810E 2026-11-26).
 ENV HGGC_DEVICE_GRAPH=2
 
+# The verifiers E2E resolves its own requirements in a fresh system-site-packages venv.
+# Keep the optional wheels available there without replacing serving-stack packages.
+RUN python3 -m pip install --dry-run --report /tmp/verifiers-deps.json \
+        --index-url https://pypi.org/simple --constraint /tmp/ppu-runtime-constraints.txt \
+        -r /root/miles/examples/experimental/verifiers/requirements.txt && \
+    python3 -c 'import json; print(*(p["download_info"]["url"] for p in json.load(open("/tmp/verifiers-deps.json"))["install"]), sep="\n")' > /tmp/verifiers-wheels.txt && \
+    python3 -m pip wheel --no-deps --wheel-dir /opt/miles-verifiers-wheels -r /tmp/verifiers-wheels.txt
+ENV PIP_FIND_LINKS=/opt/miles-verifiers-wheels
+
 WORKDIR /root/miles
