@@ -310,4 +310,26 @@ RUN python3 -m pip install --dry-run --report /tmp/verifiers-deps.json \
     python3 -m pip wheel --no-deps --wheel-dir /opt/miles-verifiers-wheels -r /tmp/verifiers-wheels.txt
 ENV PIP_FIND_LINKS=/opt/miles-verifiers-wheels
 
+# megatron model_scripts prepare_cmd shells out to rsync even for same-path
+# no-op syncs; the base image does not ship it.
+RUN apt-get update && apt-get install -y --no-install-recommends rsync && \
+    rm -rf /var/lib/apt/lists/*
+
+# The tinker cookbook gateway E2E resolves its client requirements in a fresh
+# isolated uv venv. uv ignores PIP_FIND_LINKS, so pre-stage the resolved
+# wheels (CPU torch included) where UV_FIND_LINKS can see them. Resolve with
+# uv itself so the pins match the E2E's index strategy; the client venv must
+# get the public CPU torch, not the serving-stack PPU torch, hence no
+# ppu-runtime constraints here.
+RUN uv pip compile --index https://download.pytorch.org/whl/cpu \
+        --no-annotate --no-header \
+        /root/miles/examples/multi_lora/requirements.txt \
+        -o /tmp/tinker-client-requirements.txt && \
+    python3 -m pip wheel --no-deps --wheel-dir /opt/miles-tinker-wheels \
+        --index-url https://download.pytorch.org/whl/cpu \
+        --extra-index-url https://pypi.org/simple \
+        -r /tmp/tinker-client-requirements.txt && \
+    python3 -m pip wheel --no-deps --wheel-dir /opt/miles-tinker-wheels 'setuptools>=68'
+ENV UV_FIND_LINKS=/opt/miles-tinker-wheels
+
 WORKDIR /root/miles
