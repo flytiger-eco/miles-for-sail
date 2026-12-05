@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import shlex
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -91,7 +92,7 @@ def test_recipe_prepares_both_datasets_and_converts_locally(model, tmp_path, mon
     assert "--enable-mtp-training" in argv and "--skip-eval-before-train" in argv
     assert "--overlap-cpu-optimizer-d2h-h2d" in argv
     # The recipe appends extra_args last, overriding the normal-mode defaults.
-    flags = dict(zip(argv, argv[1:]))
+    flags = dict(pairwise(argv))
     assert flags["--ref-load"] == f"{local}_torch_dist"
     assert flags["--num-rollout"] == "3"
     assert flags["--eval-interval"] == "2"
