@@ -15,6 +15,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
     num_gpus_per_node: int | None = None
     hardware: Literal["auto", "H200", "B300"] = "auto"
     enable_eval: bool = False
+    download_model: bool = True
+    save_checkpoints: bool = True
     extra_args: str = ""
     data_dir: str = "/root/datasets"
     model_dir: str = "/root/models"
@@ -37,7 +39,8 @@ class ScriptArgs(command_utils.ExecuteTrainConfig):
 def prepare(args: ScriptArgs):
     U = args.create_backend()
     U.exec_command_cpu(f"mkdir -p {args.model_dir} {args.data_dir}")
-    U.exec_command_cpu(f"hf download Qwen/{args.model_name} --local-dir {args.model_dir}/{args.model_name}")
+    if args.download_model:
+        U.exec_command_cpu(f"hf download Qwen/{args.model_name} --local-dir {args.model_dir}/{args.model_name}")
     U.hf_download_dataset("zhuzilin/dapo-math-17k", data_dir=args.data_dir)
     U.hf_download_dataset("zhuzilin/aime-2024", data_dir=args.data_dir)
 
@@ -60,9 +63,9 @@ def execute(args: ScriptArgs):
         f"--hf-checkpoint {args.model_dir}/{args.model_name} "
         f"--ref-load {ref_load_path} "
         f"--load {load_save_path} "
-        f"--save {load_save_path} "
-        f"--save-interval {2 if args.mode == 'debug_minimal' else 20} "
     )
+    if args.save_checkpoints:
+        ckpt_args += f"--save {load_save_path} --save-interval {2 if args.mode == 'debug_minimal' else 20} "
 
     rollout_args = (
         f"--prompt-data {args.data_dir}/dapo-math-17k/dapo-math-17k.jsonl "
