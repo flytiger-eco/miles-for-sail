@@ -1281,10 +1281,9 @@ def miles_validate_args(args):
 
     if args.use_session_server and args.use_rollout_routing_replay and args.pause_generation_mode == "retract":
         logger.warning(
-            "--use-session-server with --use-rollout-routing-replay and "
-            "--pause-generation-mode=retract returns full R3 data on every turn; "
-            "R3 payloads can become very large. TODO: Retract-mode weight updates R3 "
-            "have known issues in SGLang and need to be fixed."
+            "--use-session-server with --use-rollout-routing-replay and --pause-generation-mode=retract: "
+            "earlier turns keep the routes they were decoded with, but a turn retracted while decoding "
+            "re-prefills with recomputed routes, so R3 replays those for the tokens it decoded before the retract."
         )
 
     if not 0.0 < args.rollout_top_p <= 1.0:
@@ -2021,10 +2020,6 @@ def miles_validate_args(args):
         assert (
             args.multi_lora_n_adapters == 0
         ), "--multi-lora-n-adapters drives RayWorkerManager, which --cluster-backend kubernetes does not use"
-        assert not args.use_output_store, (
-            "--use-output-store puts the store config in engine and session server commands, which --cluster-backend "
-            "kubernetes renders before it points Mooncake at the in-cluster master, with a 0.0.0.0 engine host"
-        )
         if ObjectStoreBackend(args.object_store_backend) != ObjectStoreBackend.MOONCAKE:
             logger.info(
                 f"Overriding --object-store-backend {args.object_store_backend} with "
