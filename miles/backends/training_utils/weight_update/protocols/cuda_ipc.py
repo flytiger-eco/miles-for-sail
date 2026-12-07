@@ -1,8 +1,10 @@
 import asyncio
 import logging
+import re
 from argparse import Namespace
 from collections.abc import Sequence
 from concurrent.futures import Future
+from importlib.metadata import version
 from typing import Any
 
 import torch
@@ -30,6 +32,7 @@ from .broadcast import (
 )
 
 logger = logging.getLogger(__name__)
+_PPU_ALLOCATOR = "ppu" in version("torch")
 
 
 class UpdateWeightFromTensor(WeightTransferProtocol):
@@ -190,6 +193,23 @@ class UpdateWeightFromTensor(WeightTransferProtocol):
         torch.cuda.empty_cache()
 
 
+def _make_ipc_bucket(named_tensors):
+    # The PPU 2.13 allocator cannot release expandable segments exported as Fabric handles.
+    if not _PPU_ALLOCATOR:
+        return FlattenedTensorBucket(named_tensors=named_tensors)
+
+    settings = torch._C._accelerator_getAllocatorSettings()
+    ordinary = re.sub(r"(?<!\w)(expandable_segments\s*:\s*)True\b", r"\g<1>False", settings)
+    if ordinary == settings:
+        return FlattenedTensorBucket(named_tensors=named_tensors)
+
+    torch._C._accelerator_setAllocatorSettings(ordinary)
+    try:
+        return FlattenedTensorBucket(named_tensors=named_tensors)
+    finally:
+        torch._C._accelerator_setAllocatorSettings(settings)
+
+
 def _send_to_colocated_engine(
     hf_named_tensors: list[tuple[str, torch.Tensor]],
     *,
@@ -220,7 +240,7 @@ def _send_to_colocated_engine(
 
     serialized_tensors: list = []
     for _dtype, named_tensors in converted_named_tensors_by_dtypes.items():
-        flattened_tensor_bucket = FlattenedTensorBucket(named_tensors=named_tensors)
+        flattened_tensor_bucket = _make_ipc_bucket(named_tensors)
         flattened_tensor_data = {
             "flattened_tensor": flattened_tensor_bucket.get_flattened_tensor(),
             "metadata": flattened_tensor_bucket.get_metadata(),
