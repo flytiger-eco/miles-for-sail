@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Open a synchronization PR
+        description: Open or update the synchronization PR
         type: boolean
         default: false
 
@@ -378,7 +378,7 @@ jobs:
           name: miles-upstream-main-candidate
           path: ${{ runner.temp }}/sync-candidate
 
-      - name: Open a same-repository synchronization PR without force push
+      - name: Open or update the single append-only synchronization PR
         id: publish
         shell: bash
         env:
@@ -423,23 +423,89 @@ jobs:
             echo '::error::Enable repository merge-commit merging before publishing; squash/rebase loses upstream ancestry.'
             exit 1
           fi
-          PR_PREFIX="sync/upstream-main/$UPSTREAM_SHA"
-          find_main_pr() {
-            gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
-              jq -sr --arg repo "$GITHUB_REPOSITORY" --arg head "$1" --argjson family "${2:-false}" '
-              [.[][]|select(.head.repo.full_name==$repo)
-               |select(.head.ref==$head or ($family and (.head.ref|startswith($head+"/"))))]
-              |.[0].html_url // empty'
+          SYNC_HEAD='sync/upstream-main'
+          BOT_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
+          report_failure() {
+            printf '::error::%s\n' "$1"
+            gh issue comment "$TRACKING_ISSUE" --repo "$GITHUB_REPOSITORY" \
+              --body "Synchronization publish needs manual handling: $1 (run ${GITHUB_RUN_ID})." || true
+            exit 1
           }
-          EXISTING_PR=$(find_main_pr "$PR_PREFIX" true)
-          if [[ -n "$EXISTING_PR" ]]; then
-            printf 'Existing same-upstream PR left untouched: %s\n' "$EXISTING_PR" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          push_ref() {
+            git -c credential.helper= \
+              -c 'credential.helper=!f() { printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f' \
+              push origin "$1"
+          }
+          SYNC_PRS=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
+            jq -sr --arg repo "$GITHUB_REPOSITORY" --arg head "$SYNC_HEAD" '
+            [.[][]|select(.head.repo.full_name==$repo)
+             |select(.head.ref==$head or (.head.ref|startswith($head+"/")))
+             |{number,url:.html_url,ref:.head.ref,sha:.head.sha}]')
+          if [[ "$(jq length <<< "$SYNC_PRS")" -gt 1 ]]; then
+            report_failure 'Multiple open synchronization PRs exist; close the superseded ones manually.'
           fi
-          PR_BRANCH="$PR_PREFIX/$BASE_SHA/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          git -c credential.helper= \
-            -c 'credential.helper=!f() { printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f' \
-            push origin "$CANDIDATE_SHA:refs/heads/$PR_BRANCH"
+          PR_NUMBER=''
+          PR_URL=''
+          if [[ "$(jq length <<< "$SYNC_PRS")" -eq 1 ]]; then
+            PR_NUMBER=$(jq -r '.[0].number' <<< "$SYNC_PRS")
+            PR_BRANCH=$(jq -r '.[0].ref' <<< "$SYNC_PRS")
+            PR_HEAD=$(jq -r '.[0].sha' <<< "$SYNC_PRS")
+            PR_URL=$(jq -r '.[0].url' <<< "$SYNC_PRS")
+            git fetch --no-tags origin "refs/heads/$PR_BRANCH:refs/remotes/origin/sync-existing"
+            [[ "$(git rev-parse refs/remotes/origin/sync-existing)" == "$PR_HEAD" ]] || \
+              report_failure 'The synchronization branch moved during publish; rerun.'
+            if git merge-base --is-ancestor "$UPSTREAM_SHA" "$PR_HEAD"; then
+              printf 'Synchronization PR already contains upstream %s: %s\n' "$UPSTREAM_SHA" "$PR_URL" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git merge-base --is-ancestor "$BASE_SHA" "$PR_HEAD" || \
+              report_failure 'The synchronization branch no longer sits on current main; manual handling required.'
+            # Accept only an untouched chain of mechanical bot merges, each combining
+            # the previous head with an upstream commit contained in the new snapshot.
+            cursor="$PR_HEAD"
+            while [[ "$cursor" != "$BASE_SHA" ]]; do
+              read -r -a chain_parents <<< "$(git rev-list --parents -n 1 "$cursor")"
+              [[ ${#chain_parents[@]} -eq 3 ]] || \
+                report_failure "Unexpected history on $PR_BRANCH; manual handling required."
+              [[ "$(git show -s --format='%ae %ce' "$cursor")" == "$BOT_EMAIL $BOT_EMAIL" ]] || \
+                report_failure "Non-bot commit on $PR_BRANCH; manual handling required."
+              mechanical_tree=$(git merge-tree --write-tree "${chain_parents[1]}" "${chain_parents[2]}") || \
+                report_failure "Conflict-resolved merge on $PR_BRANCH; manual handling required."
+              [[ "$mechanical_tree" == "$(git rev-parse "$cursor^{tree}")" ]] || \
+                report_failure "Hand-edited merge on $PR_BRANCH; manual handling required."
+              git merge-base --is-ancestor "${chain_parents[2]}" "$UPSTREAM_SHA" || \
+                report_failure "Branch merges content outside the new upstream snapshot; manual handling required."
+              cursor="${chain_parents[1]}"
+            done
+            git config user.name 'github-actions[bot]'
+            git config user.email "$BOT_EMAIL"
+            printf '* -filter\n' > .git/info/attributes
+            git switch --detach "$PR_HEAD"
+            merge_status=0
+            git merge --no-ff --no-commit "$UPSTREAM_SHA" || merge_status=$?
+            if [[ "$merge_status" -ne 0 ]] && ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+              report_failure 'Incremental upstream merge failed; manual handling required.'
+            fi
+            git reset --quiet "$BASE_SHA" -- .github/workflows
+            if [[ -n "$(git ls-files -u)" ]]; then
+              git merge --abort
+              report_failure 'Incremental upstream merge conflicts; manual handling required.'
+            fi
+            git commit --signoff -m "Merge ${UPSTREAM_REPOSITORY}:main into repository main"
+            [[ "$(git rev-parse HEAD^1)" == "$PR_HEAD" && "$(git rev-parse HEAD^2)" == "$UPSTREAM_SHA" ]] || exit 1
+            git diff --no-ext-diff --no-textconv --quiet "$BASE_SHA" HEAD -- .github/workflows || exit 1
+            push_ref "HEAD:refs/heads/$PR_BRANCH"
+            CANDIDATE_SHA=$(git rev-parse HEAD)
+          else
+            PR_BRANCH="$SYNC_HEAD"
+            REMOTE_HEAD=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$SYNC_HEAD" --jq .object.sha 2>/dev/null || true)
+            if [[ -n "$REMOTE_HEAD" && "$REMOTE_HEAD" != "$CANDIDATE_SHA" ]]; then
+              report_failure "Branch $SYNC_HEAD exists without an open PR and differs from the candidate; manual handling required."
+            fi
+            if [[ -z "$REMOTE_HEAD" ]]; then
+              push_ref "$CANDIDATE_SHA:refs/heads/$PR_BRANCH"
+            fi
+          fi
           BODY=$(cat <<EOF
           Refs #${TRACKING_ISSUE}
 
@@ -447,26 +513,30 @@ jobs:
           Merge ${UPSTREAM_REPOSITORY}:main into repository main.
           Baseline: ${BASE_SHA}
           Upstream: ${UPSTREAM_SHA}
-          Two-parent candidate: ${CANDIDATE_SHA}
+          Latest merge commit: ${CANDIDATE_SHA}
           Preserve the entire target branch workflow directory.
 
           ## Validation and manual review
-          Validated explicit text resolutions where conflicts occurred, modification scope,
-          index integrity, conflict markers, committed Python syntax, merge parents, and
-          target freshness. No build or hardware test suites were run; run the relevant
-          checks before merging.
-          This draft PR requires human review and manual merge-commit merging to preserve
-          upstream ancestry. Never squash or rebase this synchronization PR. No auto-merge.
+          The publish step verified merge parents, the untouched mechanical-merge chain,
+          workflow-directory preservation, and target freshness. No build or hardware
+          test suites were run; run the relevant checks before merging.
+          This long-lived draft PR is updated in place: each run appends a mechanical
+          merge of the newer upstream snapshot and never force-pushes. It requires
+          human review and manual merge-commit merging to preserve upstream ancestry.
+          Never squash or rebase this synchronization PR. No auto-merge.
           EOF
           )
-          if PR_URL=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$PR_BRANCH" \
+          if [[ -n "$PR_NUMBER" ]]; then
+            gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --title "Merge upstream main (${UPSTREAM_SHA:0:12})" --body "$BODY"
+          elif PR_URL=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$PR_BRANCH" \
             --draft --title "Merge upstream main (${UPSTREAM_SHA:0:12})" --body "$BODY"); then
             :
           else
             create_status=$?
-            PR_URL=$(find_main_pr "$PR_BRANCH")
+            PR_URL=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$PR_BRANCH" --json url --jq '.[0].url // empty')
             if [[ -z "$PR_URL" ]]; then
-              echo '::error::PR creation failed. The candidate branch is retained; rerun to use a new branch.'
+              echo '::error::PR creation failed. The candidate branch is retained; rerun to reuse it.'
               exit "$create_status"
             fi
           fi
