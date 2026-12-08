@@ -423,7 +423,8 @@ jobs:
             echo '::error::Enable repository merge-commit merging before publishing; squash/rebase loses upstream ancestry.'
             exit 1
           fi
-          SYNC_HEAD='sync/upstream-main'
+          SYNC_HEAD='sync/upstream-main-live'
+          LEGACY_SYNC_PREFIX='sync/upstream-main/'
           BOT_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
           report_failure() {
             printf '::error::%s\n' "$1"
@@ -431,15 +432,18 @@ jobs:
               --body "Synchronization publish needs manual handling: $1 (run ${GITHUB_RUN_ID})." || true
             exit 1
           }
-          push_ref() {
+          git_auth() {
             git -c credential.helper= \
               -c 'credential.helper=!f() { printf "username=x-access-token\npassword=%s\n" "$GH_TOKEN"; }; f' \
-              push origin "$1"
+              "$@"
+          }
+          push_ref() {
+            git_auth push origin "$1"
           }
           SYNC_PRS=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
-            jq -sr --arg repo "$GITHUB_REPOSITORY" --arg head "$SYNC_HEAD" '
+            jq -sr --arg repo "$GITHUB_REPOSITORY" --arg head "$SYNC_HEAD" --arg legacy "$LEGACY_SYNC_PREFIX" '
             [.[][]|select(.head.repo.full_name==$repo)
-             |select(.head.ref==$head or (.head.ref|startswith($head+"/")))
+             |select(.head.ref==$head or (.head.ref|startswith($legacy)))
              |{number,url:.html_url,ref:.head.ref,sha:.head.sha}]')
           if [[ "$(jq length <<< "$SYNC_PRS")" -gt 1 ]]; then
             report_failure 'Multiple open synchronization PRs exist; close the superseded ones manually.'
@@ -451,17 +455,15 @@ jobs:
             PR_BRANCH=$(jq -r '.[0].ref' <<< "$SYNC_PRS")
             PR_HEAD=$(jq -r '.[0].sha' <<< "$SYNC_PRS")
             PR_URL=$(jq -r '.[0].url' <<< "$SYNC_PRS")
-            git fetch --no-tags origin "refs/heads/$PR_BRANCH:refs/remotes/origin/sync-existing"
+            git fetch --no-tags --force origin "refs/heads/$PR_BRANCH:refs/remotes/origin/sync-existing"
             [[ "$(git rev-parse refs/remotes/origin/sync-existing)" == "$PR_HEAD" ]] || \
               report_failure 'The synchronization branch moved during publish; rerun.'
-            if git merge-base --is-ancestor "$UPSTREAM_SHA" "$PR_HEAD"; then
-              printf 'Synchronization PR already contains upstream %s: %s\n' "$UPSTREAM_SHA" "$PR_URL" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
             git merge-base --is-ancestor "$BASE_SHA" "$PR_HEAD" || \
               report_failure 'The synchronization branch no longer sits on current main; manual handling required.'
-            # Accept only an untouched chain of mechanical bot merges, each combining
-            # the previous head with an upstream commit contained in the new snapshot.
+            # Accept only an untouched chain of bot merges, each combining the previous
+            # head with an upstream commit contained in the new snapshot. Apply the same
+            # workflow-preservation rule as candidate creation: outside .github/workflows
+            # the tree must equal the mechanical merge; .github/workflows must equal main.
             cursor="$PR_HEAD"
             while [[ "$cursor" != "$BASE_SHA" ]]; do
               read -r -a chain_parents <<< "$(git rev-list --parents -n 1 "$cursor")"
@@ -469,40 +471,67 @@ jobs:
                 report_failure "Unexpected history on $PR_BRANCH; manual handling required."
               [[ "$(git show -s --format='%ae %ce' "$cursor")" == "$BOT_EMAIL $BOT_EMAIL" ]] || \
                 report_failure "Non-bot commit on $PR_BRANCH; manual handling required."
-              mechanical_tree=$(git merge-tree --write-tree "${chain_parents[1]}" "${chain_parents[2]}") || \
-                report_failure "Conflict-resolved merge on $PR_BRANCH; manual handling required."
-              [[ "$mechanical_tree" == "$(git rev-parse "$cursor^{tree}")" ]] || \
-                report_failure "Hand-edited merge on $PR_BRANCH; manual handling required."
+              mechanical_out=$(git merge-tree --write-tree "${chain_parents[1]}" "${chain_parents[2]}" || true)
+              mechanical_tree=${mechanical_out%%$'\n'*}
+              [[ "$mechanical_tree" =~ ^[0-9a-f]{40}$ ]] || \
+                report_failure "Cannot recompute the merge on $PR_BRANCH; manual handling required."
+              git diff --no-ext-diff --no-textconv --quiet "$mechanical_tree" "$cursor^{tree}" -- . ':(exclude).github/workflows' || \
+                report_failure "Hand-edited or conflict-resolved merge on $PR_BRANCH; manual handling required."
+              committed_workflows=$(git rev-parse -q --verify "$cursor^{tree}:.github/workflows") || \
+                report_failure "Workflow directory missing on $PR_BRANCH; manual handling required."
+              [[ "$committed_workflows" == "$(git rev-parse "$BASE_SHA^{tree}:.github/workflows")" ]] || \
+                report_failure "Workflow directory changed on $PR_BRANCH; manual handling required."
               git merge-base --is-ancestor "${chain_parents[2]}" "$UPSTREAM_SHA" || \
                 report_failure "Branch merges content outside the new upstream snapshot; manual handling required."
               cursor="${chain_parents[1]}"
             done
-            git config user.name 'github-actions[bot]'
-            git config user.email "$BOT_EMAIL"
-            printf '* -filter\n' > .git/info/attributes
-            git switch --detach "$PR_HEAD"
-            merge_status=0
-            git merge --no-ff --no-commit "$UPSTREAM_SHA" || merge_status=$?
-            if [[ "$merge_status" -ne 0 ]] && ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-              report_failure 'Incremental upstream merge failed; manual handling required.'
+            if git merge-base --is-ancestor "$UPSTREAM_SHA" "$PR_HEAD"; then
+              # Snapshot already merged (e.g. a rerun after a metadata-update failure):
+              # skip merge and push, but still refresh the PR title and body below.
+              CANDIDATE_SHA="$PR_HEAD"
+              printf 'Synchronization PR already contains upstream %s: %s\n' "$UPSTREAM_SHA" "$PR_URL" >> "$GITHUB_STEP_SUMMARY"
+            else
+              git config user.name 'github-actions[bot]'
+              git config user.email "$BOT_EMAIL"
+              printf '* -filter\n' > .git/info/attributes
+              git switch --detach "$PR_HEAD"
+              merge_status=0
+              git merge --no-ff --no-commit "$UPSTREAM_SHA" || merge_status=$?
+              if [[ "$merge_status" -ne 0 ]] && ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+                report_failure 'Incremental upstream merge failed; manual handling required.'
+              fi
+              git reset --quiet "$BASE_SHA" -- .github/workflows
+              if [[ -n "$(git ls-files -u)" ]]; then
+                git merge --abort
+                report_failure 'Incremental upstream merge conflicts; manual handling required.'
+              fi
+              git commit --signoff -m "Merge ${UPSTREAM_REPOSITORY}:main into repository main"
+              [[ "$(git rev-parse HEAD^1)" == "$PR_HEAD" && "$(git rev-parse HEAD^2)" == "$UPSTREAM_SHA" ]] || exit 1
+              # The append must be content-identical to the validated candidate; clean
+              # merges from different bases can still diverge (e.g. an upstream revert
+              # of a change main also carries).
+              [[ "$(git rev-parse 'HEAD^{tree}')" == "$(git rev-parse "$CANDIDATE_SHA^{tree}")" ]] || \
+                report_failure 'Append result differs from the validated candidate; manual handling required.'
+              push_ref "HEAD:refs/heads/$PR_BRANCH"
+              CANDIDATE_SHA=$(git rev-parse HEAD)
             fi
-            git reset --quiet "$BASE_SHA" -- .github/workflows
-            if [[ -n "$(git ls-files -u)" ]]; then
-              git merge --abort
-              report_failure 'Incremental upstream merge conflicts; manual handling required.'
-            fi
-            git commit --signoff -m "Merge ${UPSTREAM_REPOSITORY}:main into repository main"
-            [[ "$(git rev-parse HEAD^1)" == "$PR_HEAD" && "$(git rev-parse HEAD^2)" == "$UPSTREAM_SHA" ]] || exit 1
-            git diff --no-ext-diff --no-textconv --quiet "$BASE_SHA" HEAD -- .github/workflows || exit 1
-            push_ref "HEAD:refs/heads/$PR_BRANCH"
-            CANDIDATE_SHA=$(git rev-parse HEAD)
           else
             PR_BRANCH="$SYNC_HEAD"
-            REMOTE_HEAD=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$SYNC_HEAD" --jq .object.sha 2>/dev/null || true)
-            if [[ -n "$REMOTE_HEAD" && "$REMOTE_HEAD" != "$CANDIDATE_SHA" ]]; then
-              report_failure "Branch $SYNC_HEAD exists without an open PR and differs from the candidate; manual handling required."
-            fi
-            if [[ -z "$REMOTE_HEAD" ]]; then
+            # ls-remote prints nothing for a missing ref and fails on query errors,
+            # unlike the gh API whose 404 JSON body lands on stdout.
+            REMOTE_HEAD=$(git_auth ls-remote origin "refs/heads/$PR_BRANCH" | awk '{print $1}')
+            if [[ -n "$REMOTE_HEAD" ]]; then
+              # A previous run may have pushed the candidate but failed to open the PR.
+              # Merge timestamps differ across runs, so match parents and tree, not SHA.
+              git fetch --no-tags --force origin "refs/heads/$PR_BRANCH:refs/remotes/origin/sync-leftover"
+              read -r -a remote_parents <<< "$(git rev-list --parents -n 1 refs/remotes/origin/sync-leftover)"
+              if [[ ${#remote_parents[@]} -eq 3 && "${remote_parents[1]}" == "$BASE_SHA" && "${remote_parents[2]}" == "$UPSTREAM_SHA" && \
+                    "$(git rev-parse 'refs/remotes/origin/sync-leftover^{tree}')" == "$(git rev-parse "$CANDIDATE_SHA^{tree}")" ]]; then
+                printf 'Reusing candidate branch %s pushed by a previous run.\n' "$PR_BRANCH" >> "$GITHUB_STEP_SUMMARY"
+              else
+                report_failure "Branch $SYNC_HEAD exists without an open PR and differs from the candidate; manual handling required."
+              fi
+            else
               push_ref "$CANDIDATE_SHA:refs/heads/$PR_BRANCH"
             fi
           fi
