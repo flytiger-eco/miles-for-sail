@@ -87,8 +87,8 @@ RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip \
     grep -Ev '^(ring_flash_attn|sglang-router|torchft-nightly)([[:space:];>=<]|$)' /tmp/miles-upstream-requirements.txt > /tmp/miles-python-requirements.txt && \
     pip install --index-url https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple --constraint /tmp/ppu-runtime-constraints.txt \
         -r /tmp/miles-python-requirements.txt 'datasets>=3.6,<4.8' 'numpy<1.28' \
-        'pyarrow @ https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/packages/packages/60/c9/711ca85d79f1ec98f29a5eae2b051e25b4ecec5de3e3c0e2d5c5dcb15664/pyarrow-25.0.1-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=5389cdf79447ed1515c9e31620e6e1e2302249564d603f2ad727d4f6d313e4c3' \
-        'onnx @ https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/packages/packages/87/56/21509a657f9a73ab0ca307d325043f49ca6c4ff6bf79edeb9e159190d44d/onnx-1.23.2-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=7abf381d278f31ac62487fddedc9dd42da842dce94d5d43536836ee3efdf4a2b' \
+        'pyarrow==25.0.1' \
+        'onnx==1.23.2' \
         'blobfile==3.0.0' 'openai==2.8.0' 'python-dateutil<3' 'tokenizers==0.23.2' \
         'soundfile==0.13.1' 'six>=1.17.0' 'compressed-tensors==0.18.0' \
         'opentelemetry-sdk==1.45.2' 'opentelemetry-api==1.45.2' 'opentelemetry-semantic-conventions==0.66b2' \
@@ -129,23 +129,10 @@ RUN set -eu; \
 # Step 7: FlashInfer and Sailify JIT runtime for PPU
 # =====================================================================
 
-ARG FLASHINFER_PPU_URL=https://pkg.flytiger-eco.com/artifactory/pypi_generic/flashinfer_python/0.6.18+v0.2.0.ppu2.2.0/flashinfer_python-0.6.18+cu130torch2.13.0ubuntu2404oe-cp312-cp312-linux_x86_64.whl
-ARG SAILIFY_PPU_URL=https://pkg.flytiger-eco.com/artifactory/pypi_generic/sailify/1.0.0+ppu2.2.1/sailify-1.0.0+cu130ubuntu2404oe-cp312-cp312-linux_x86_64.whl
-ARG SAILIFY_PPU_RESOLVE=
+ARG PPU_PIP_INDEX=https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
 RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip set -eu; \
-    flashinfer_wheel=flashinfer_python-0.6.18+cu130torch2.13.0ubuntu2404oe-cp312-cp312-linux_x86_64.whl; \
-    sailify_wheel=sailify-1.0.0+cu130ubuntu2404oe-cp312-cp312-linux_x86_64.whl; \
-    cd /tmp/ppu-wheels; \
-    curl -fsSL -o "$flashinfer_wheel" "$FLASHINFER_PPU_URL"; \
-    if [ -n "$SAILIFY_PPU_RESOLVE" ]; then \
-        set -- --resolve "$SAILIFY_PPU_RESOLVE"; \
-    else \
-        set --; \
-    fi; \
-    curl -fsSL "$@" -o "$sailify_wheel" "$SAILIFY_PPU_URL"; \
-    printf '%s  %s\n' aace72abfda017f583044100ee9f93b7d0dc455ad7b70eece34d97211ff4f783 "$flashinfer_wheel" \
-        76b1afc435a46c7db103fcef46d2949f06bb3e5a434c5de7cfb8dc663e7c597f "$sailify_wheel" | sha256sum -c -; \
-    pip install --no-deps "./$flashinfer_wheel" "./$sailify_wheel"; \
+    pip install --no-deps --index-url "$PPU_PIP_INDEX" --constraint /tmp/ppu-runtime-constraints.txt \
+        'flashinfer_python==0.6.18+v0.2.0.ppu2.2.0' 'sailify==1.0.0+ppu2.2.1'; \
     pip install --no-deps --index-url https://pypi.org/simple 'apache-tvm-ffi==0.1.11' nvidia-ml-py; \
     python3 -c 'from importlib.metadata import version; from inspect import signature; from tvm_ffi.utils.kwargs_wrapper import make_kwargs_wrapper; assert version("flashinfer-python") == "0.6.18+v0.2.0.ppu2.2.0"; assert "map_dataclass_to_tuple" in signature(make_kwargs_wrapper).parameters'
 
@@ -192,7 +179,6 @@ RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip \
         'spmd_types==0.3.1' 'torch_remat==0.2.2' 'torch_checkpointing==0.1.1' 'grain==0.2.18' && \
     pip install --no-deps --index-url https://pypi.org/simple 'attn-gym==0.0.17'
 
-ARG PPU_PIP_INDEX=https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
 # The index re-published these sdists (and the modelopt wheel below) after
 # v0.2.0 was cut; version strings are unchanged and the digests were
 # re-verified against the current artifacts.
