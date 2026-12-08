@@ -7,12 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Open a synchronization PR (manual dispatches only; scheduled runs publish automatically from main)
+        description: Open a synchronization PR
         type: boolean
         default: false
-  schedule:
-    # 16:00 UTC = 00:00 Asia/Shanghai. Active after merging into main.
-    - cron: '0 16 * * *'
 
 permissions:
   contents: read
@@ -357,14 +354,13 @@ jobs:
           retention-days: 7
 
       - name: Report dry-run mode
-        # Scheduled events never populate inputs.publish; let them publish on
-        # their own while manual dispatches require an explicit publish input.
-        if: steps.merge.outputs.changed == 'true' && !((github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && github.ref == 'refs/heads/main')
+        # Manual dispatches require an explicit publish input to publish.
+        if: steps.merge.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
         run: echo 'Dry-run only; no branch was pushed and no synchronization PR was created.' >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: merge
-    if: needs.merge.outputs.changed == 'true' && github.repository == 'flytiger-eco/miles-for-sail' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && github.ref == 'refs/heads/main'
+    if: needs.merge.outputs.changed == 'true' && github.repository == 'flytiger-eco/miles-for-sail' && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -393,12 +389,12 @@ jobs:
           # PRs run on this repository's CI policy chain.
           GH_TOKEN: ${{ secrets.SYNC_PR_TOKEN || github.token }}
           CUSTOM_PR_TOKEN_CONFIGURED: ${{ secrets.SYNC_PR_TOKEN != '' }}
-          PUBLISH_REQUESTED: ${{ github.event_name == 'schedule' || inputs.publish }}
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           [[ "$PUBLISH_REQUESTED" == 'true' ]] || exit 1
           [[ "$GITHUB_REF" == 'refs/heads/main' ]] || exit 1
-          [[ "$GITHUB_EVENT_NAME" == 'schedule' || "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]] || exit 1
+          [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]] || exit 1
           [[ "$GITHUB_REPOSITORY" == 'flytiger-eco/miles-for-sail' ]] || exit 1
           [[ "$SYNC_BRANCH:$UPSTREAM_BRANCH" == 'main:main' ]] || exit 1
           [[ "$(git branch --show-current)" == 'main' ]] || exit 1
