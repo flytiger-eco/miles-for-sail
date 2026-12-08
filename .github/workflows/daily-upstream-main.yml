@@ -366,6 +366,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      issues: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -440,21 +441,33 @@ jobs:
           push_ref() {
             git_auth push origin "$1"
           }
-          SYNC_PRS=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
-            jq -sr --arg repo "$GITHUB_REPOSITORY" --arg head "$SYNC_HEAD" --arg legacy "$LEGACY_SYNC_PREFIX" '
-            [.[][]|select(.head.repo.full_name==$repo)
-             |select(.head.ref==$head or (.head.ref|startswith($legacy)))
+          open_main_prs() {
+            gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
+              jq -s --arg repo "$GITHUB_REPOSITORY" '[.[][]|select(.head.repo.full_name==$repo)]'
+          }
+          SYNC_PRS=$(open_main_prs |
+            jq -c --arg head "$SYNC_HEAD" --arg legacy "$LEGACY_SYNC_PREFIX" '
+            [.[]|select(.head.ref==$head or (.head.ref|startswith($legacy)))
              |{number,url:.html_url,ref:.head.ref,sha:.head.sha}]')
           if [[ "$(jq length <<< "$SYNC_PRS")" -gt 1 ]]; then
             report_failure 'Multiple open synchronization PRs exist; close the superseded ones manually.'
           fi
           PR_NUMBER=''
           PR_URL=''
+          PR_BRANCH="$SYNC_HEAD"
+          PR_HEAD=''
           if [[ "$(jq length <<< "$SYNC_PRS")" -eq 1 ]]; then
             PR_NUMBER=$(jq -r '.[0].number' <<< "$SYNC_PRS")
             PR_BRANCH=$(jq -r '.[0].ref' <<< "$SYNC_PRS")
             PR_HEAD=$(jq -r '.[0].sha' <<< "$SYNC_PRS")
             PR_URL=$(jq -r '.[0].url' <<< "$SYNC_PRS")
+          else
+            # A previous run may have pushed the branch but failed to open the PR.
+            # ls-remote prints nothing for a missing ref and fails on query errors,
+            # unlike the gh API whose 404 JSON body lands on stdout.
+            PR_HEAD=$(git_auth ls-remote origin "refs/heads/$PR_BRANCH" | awk '{print $1}')
+          fi
+          if [[ -n "$PR_HEAD" ]]; then
             git fetch --no-tags --force origin "refs/heads/$PR_BRANCH:refs/remotes/origin/sync-existing"
             [[ "$(git rev-parse refs/remotes/origin/sync-existing)" == "$PR_HEAD" ]] || \
               report_failure 'The synchronization branch moved during publish; rerun.'
@@ -462,8 +475,9 @@ jobs:
               report_failure 'The synchronization branch no longer sits on current main; manual handling required.'
             # Accept only an untouched chain of bot merges, each combining the previous
             # head with an upstream commit contained in the new snapshot. Apply the same
-            # workflow-preservation rule as candidate creation: outside .github/workflows
-            # the tree must equal the mechanical merge; .github/workflows must equal main.
+            # workflow-preservation rule as candidate creation: conflicts are allowed
+            # only under .github/workflows (resolved by resetting to main); outside it
+            # the tree must equal the mechanical merge and .github/workflows must equal main.
             cursor="$PR_HEAD"
             while [[ "$cursor" != "$BASE_SHA" ]]; do
               read -r -a chain_parents <<< "$(git rev-list --parents -n 1 "$cursor")"
@@ -471,8 +485,22 @@ jobs:
                 report_failure "Unexpected history on $PR_BRANCH; manual handling required."
               [[ "$(git show -s --format='%ae %ce' "$cursor")" == "$BOT_EMAIL $BOT_EMAIL" ]] || \
                 report_failure "Non-bot commit on $PR_BRANCH; manual handling required."
-              mechanical_out=$(git merge-tree --write-tree "${chain_parents[1]}" "${chain_parents[2]}" || true)
-              mechanical_tree=${mechanical_out%%$'\n'*}
+              # A binary conflict keeps the ours blob in the output tree, so tree
+              # equality alone cannot detect it; inspect the conflicted paths too.
+              git merge-tree --write-tree -z "${chain_parents[1]}" "${chain_parents[2]}" \
+                > "$RUNNER_TEMP/sync-merge-tree" || true
+              mechanical_tree=$(python3 -I - "$RUNNER_TEMP/sync-merge-tree" <<'PYEOF'
+          import sys
+          parts = open(sys.argv[1], 'rb').read().split(b'\0')
+          for entry in parts[1:]:
+              if not entry:
+                  break
+              path = entry.split(b'\t', 1)[1]
+              if not path.startswith(b'.github/workflows/'):
+                  sys.exit('conflict outside .github/workflows: ' + path.decode(errors='replace'))
+          print(parts[0].decode())
+          PYEOF
+          ) || report_failure "Conflicted merge on $PR_BRANCH; manual handling required."
               [[ "$mechanical_tree" =~ ^[0-9a-f]{40}$ ]] || \
                 report_failure "Cannot recompute the merge on $PR_BRANCH; manual handling required."
               git diff --no-ext-diff --no-textconv --quiet "$mechanical_tree" "$cursor^{tree}" -- . ':(exclude).github/workflows' || \
@@ -489,7 +517,7 @@ jobs:
               # Snapshot already merged (e.g. a rerun after a metadata-update failure):
               # skip merge and push, but still refresh the PR title and body below.
               CANDIDATE_SHA="$PR_HEAD"
-              printf 'Synchronization PR already contains upstream %s: %s\n' "$UPSTREAM_SHA" "$PR_URL" >> "$GITHUB_STEP_SUMMARY"
+              printf 'Synchronization branch %s already contains upstream %s.\n' "$PR_BRANCH" "$UPSTREAM_SHA" >> "$GITHUB_STEP_SUMMARY"
             else
               git config user.name 'github-actions[bot]'
               git config user.email "$BOT_EMAIL"
@@ -516,24 +544,7 @@ jobs:
               CANDIDATE_SHA=$(git rev-parse HEAD)
             fi
           else
-            PR_BRANCH="$SYNC_HEAD"
-            # ls-remote prints nothing for a missing ref and fails on query errors,
-            # unlike the gh API whose 404 JSON body lands on stdout.
-            REMOTE_HEAD=$(git_auth ls-remote origin "refs/heads/$PR_BRANCH" | awk '{print $1}')
-            if [[ -n "$REMOTE_HEAD" ]]; then
-              # A previous run may have pushed the candidate but failed to open the PR.
-              # Merge timestamps differ across runs, so match parents and tree, not SHA.
-              git fetch --no-tags --force origin "refs/heads/$PR_BRANCH:refs/remotes/origin/sync-leftover"
-              read -r -a remote_parents <<< "$(git rev-list --parents -n 1 refs/remotes/origin/sync-leftover)"
-              if [[ ${#remote_parents[@]} -eq 3 && "${remote_parents[1]}" == "$BASE_SHA" && "${remote_parents[2]}" == "$UPSTREAM_SHA" && \
-                    "$(git rev-parse 'refs/remotes/origin/sync-leftover^{tree}')" == "$(git rev-parse "$CANDIDATE_SHA^{tree}")" ]]; then
-                printf 'Reusing candidate branch %s pushed by a previous run.\n' "$PR_BRANCH" >> "$GITHUB_STEP_SUMMARY"
-              else
-                report_failure "Branch $SYNC_HEAD exists without an open PR and differs from the candidate; manual handling required."
-              fi
-            else
-              push_ref "$CANDIDATE_SHA:refs/heads/$PR_BRANCH"
-            fi
+            push_ref "$CANDIDATE_SHA:refs/heads/$PR_BRANCH"
           fi
           BODY=$(cat <<EOF
           Refs #${TRACKING_ISSUE}
@@ -563,7 +574,7 @@ jobs:
             :
           else
             create_status=$?
-            PR_URL=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head "$PR_BRANCH" --json url --jq '.[0].url // empty')
+            PR_URL=$(open_main_prs | jq -r --arg head "$PR_BRANCH" '[.[]|select(.head.ref==$head)]|.[0].html_url // empty')
             if [[ -z "$PR_URL" ]]; then
               echo '::error::PR creation failed. The candidate branch is retained; rerun to reuse it.'
               exit "$create_status"
