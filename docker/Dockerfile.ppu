@@ -288,6 +288,13 @@ RUN python3 -m pip install --no-cache-dir --no-build-isolation --index-url "$PPU
 RUN fla_dir=$(python3 -c 'import importlib.util; print(importlib.util.find_spec("fla").submodule_search_locations[0])') && \
     patch --fuzz=0 -p1 -d "$fla_dir" < /root/miles/docker/patch/fla_kda_hoist_next_power_of_2.patch
 
+# TileKernels target-import fix (https://github.com/deepseek-ai/TileKernels/pull/25):
+# the PPU TileLang build exposes determine_target under tilelang.backend.target,
+# so the unpatched tile_kernels.quant import fails and breaks the DeepSeek V4 plugin.
+RUN tile_kernels_dir=$(python3 -c 'import importlib.util; print(importlib.util.find_spec("tile_kernels").submodule_search_locations[0])') && \
+    patch --fuzz=0 -p1 -d "$tile_kernels_dir" < /root/miles/docker/patch/tile_kernels_target.patch && \
+    python3 -c 'import tile_kernels.quant'
+
 # Build the in-tree INT4 kernel against the installed platform torch and SDK.
 RUN bash -e -c 'source "${PPU_SDK:-/usr/local/PPU_SDK}/envsetup.sh" ppu; \
     TORCH_CUDA_ARCH_LIST=8.0 MAX_JOBS=4 python3 -m pip install --no-build-isolation --no-deps \
