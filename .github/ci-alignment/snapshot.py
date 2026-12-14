@@ -80,8 +80,10 @@ def file_example(scenario, regs, repo, wfs):
         evidence["gate"] = "comment handler points at " + handler["REPOSITORY"]
         return scope, {}, evidence
     evidence["gate"] = "authorized comment, successful upstream dependencies assumed"
-    assert any("outputs.hw" in str(j.get("if", "")) and "'" + plan["hw"] + "'" in str(j["if"])
-               for j in wfs["run-ci-file.yml"]["jobs"].values()), plan
+    assert any(
+        "outputs.hw" in str(j.get("if", "")) and "'" + plan["hw"] + "'" in str(j["if"])
+        for j in wfs["run-ci-file.yml"]["jobs"].values()
+    ), plan
     return scope, scope.copy(), evidence
 
 
@@ -99,12 +101,18 @@ def stage_example(s, regs, repo, wfs, changed_file):
         if s["changed"] is not None:
             changed_file.write_bytes(b"".join(word.encode() + b"\0" for row in s["changed"] for word in row))
             changed = stage_selection.read_changed_files(str(changed_file))
-        skipped.update(stage_selection.select_skipped_gpu_stages(
-            event_name=event, changed_files=changed, registrations=regs, run_policy=policy, raw_labels=raw_labels,
-        ))
+        skipped.update(
+            stage_selection.select_skipped_gpu_stages(
+                event_name=event,
+                changed_files=changed,
+                registrations=regs,
+                run_policy=policy,
+                raw_labels=raw_labels,
+            )
+        )
 
     gates = {}
-    if event == "pull_request" and s["base"] != "main" and not any(l.startswith("run-ci") for l in labels):
+    if event == "pull_request" and s["base"] != "main" and not any(label.startswith("run-ci") for label in labels):
         assert "default_branch" in pr["jobs"]["resolve-ci-policy"]["if"]
         gates["CPU"] = gates["CUDA"] = "non-default base without run-ci label"
     if s.get("entry") == "release-branch-cut.yml":
@@ -124,12 +132,21 @@ def stage_example(s, regs, repo, wfs, changed_file):
     elif event not in amd_entry["on"] or s.get("entry"):
         gates["ROCM"] = "no local ROCm entry for this event/caller"
 
-    evidence = {"cron": schedule, "cadence": policy.cadence, "labels": sorted(raw_labels),
-                "skipped_stages": sorted(skipped), "entry_gates": gates, "write_baseline": policy.write_baseline}
+    evidence = {
+        "cron": schedule,
+        "cadence": policy.cadence,
+        "labels": sorted(raw_labels),
+        "skipped_stages": sorted(skipped),
+        "entry_gates": gates,
+        "write_baseline": policy.write_baseline,
+    }
     scope, routed = {}, defaultdict(set)
     for reg in regs:
         if not reg.disabled and ci_policy.registration_matches_selection(
-            reg.labels, reg.nightly, admit_nightly_tests=policy.admit_nightly_tests, include_labels=policy.include_labels
+            reg.labels,
+            reg.nightly,
+            admit_nightly_tests=policy.admit_nightly_tests,
+            include_labels=policy.include_labels,
         ):
             scope[reg.filename + "|" + reg.backend.name] = reg.suite
     for hw, suites in run_suite.CI_SUITES.items():
@@ -137,8 +154,15 @@ def stage_example(s, regs, repo, wfs, changed_file):
             continue
         present = suites_for(amd_entry if hw.name == "ROCM" else pr)
         for suite in sorted((set(suites) & present) - skipped):
-            selected, _ = run_suite.filter_tests(regs, hw, suite, policy.admit_nightly_tests,
-                                                  set(policy.include_labels), policy.dispatch_arches, policy.absorb)
+            selected, _ = run_suite.filter_tests(
+                regs,
+                hw,
+                suite,
+                policy.admit_nightly_tests,
+                set(policy.include_labels),
+                policy.dispatch_arches,
+                policy.absorb,
+            )
             if hasattr(run_suite, "cluster_backend_groups"):
                 groups = run_suite.cluster_backend_groups(selected, hw, suite, policy.cluster_backends)
             else:
@@ -148,6 +172,7 @@ def stage_example(s, regs, repo, wfs, changed_file):
                     routed[test.filename + "|" + hw.name].add(suite + ("@" + backend if backend else ""))
     if changed and "ROCM" not in gates and "rocm_file_jobs" in amd_entry["jobs"]["resolve-ci-policy"]["outputs"]:
         from tests.ci import rocm_file_plan
+
         if rocm_file_plan.is_opted_in(raw_labels):
             jobs, warnings = rocm_file_plan.plan_jobs(changed, regs, policy, raw_labels, skipped)
             evidence["rocm_file_warnings"] = warnings
@@ -173,8 +198,13 @@ def main():
             else:
                 scope, routed, evidence = stage_example(scenario, regs, repo, wfs, Path(tmp) / "diff")
             results[scenario["id"]] = dict(candidates=scope, routed=routed, evidence=evidence)
-    print(json.dumps(dict(registrations=by_key, files=sorted(files), scenarios=results, workflows=wfs),
-                     ensure_ascii=False, sort_keys=True))
+    print(
+        json.dumps(
+            dict(registrations=by_key, files=sorted(files), scenarios=results, workflows=wfs),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+    )
 
 
 if __name__ == "__main__":

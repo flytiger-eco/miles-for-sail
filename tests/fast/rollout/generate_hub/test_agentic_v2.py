@@ -78,9 +78,7 @@ def _session_metadata(spec_info=None):
 def _patch_agent(monkeypatch, tracer) -> list[str | None]:
     extra_keys: list[str | None] = []
 
-    async def fake_create(
-        args, *, evaluation=False, sampling_params=None, extra_key=None, max_seq_len=None
-    ):
+    async def fake_create(args, *, evaluation=False, sampling_params=None, extra_key=None, max_seq_len=None):
         tracer.evaluation = evaluation
         tracer.sampling_params = sampling_params
         tracer.max_seq_len = max_seq_len

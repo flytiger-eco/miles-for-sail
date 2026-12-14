@@ -50,7 +50,11 @@ def facts(node, scope="<module>"):
         call = ast.unparse(node.func)
         if call == "register_ci_gate":
             key = "指标断言"
-        elif call.rsplit(".", 1)[-1].startswith(("assert", "check_")) or call in ("pytest.raises", "pytest.warns", "AssertionError"):
+        elif call.rsplit(".", 1)[-1].startswith(("assert", "check_")) or call in (
+            "pytest.raises",
+            "pytest.warns",
+            "AssertionError",
+        ):
             key = "断言或校验调用"
         elif "parametrize" in call or call in ("pytest.param", "pytest.fixture") and node.keywords:
             key = "参数化或夹具"
@@ -76,7 +80,11 @@ class DropDocstrings(ast.NodeTransformer):
 def review(path, down_text, up_text, metadata):
     if down_text is None or up_text is None:
         module, behavior = MISSING[PurePosixPath(path).name]
-        task = "第 2 节核对产品/工具依赖并恢复 CPU 断言" if "/fast/" in path or "/ci/" in path else "第 4 节验证 PPU 对应断言及硬件要求"
+        task = (
+            "第 2 节核对产品/工具依赖并恢复 CPU 断言"
+            if "/fast/" in path or "/ci/" in path
+            else "第 4 节验证 PPU 对应断言及硬件要求"
+        )
         return [path, module, "上游独有", behavior, task, "", ""]
     down_lines, up_lines = down_text.splitlines(), up_text.splitlines()
     trees = [ast.parse(source) for source in (down_text, up_text)]
@@ -84,7 +92,7 @@ def review(path, down_text, up_text, metadata):
     delta = old_facts - new_facts + (new_facts - old_facts)
     flags = {key for key, _, _ in delta}
     evidence = []
-    for sign, items in (("-", old_facts-new_facts), ("+", new_facts-old_facts)):
+    for sign, items in (("-", old_facts - new_facts), ("+", new_facts - old_facts)):
         for key, scope, code in sorted(items):
             evidence.append(f"{sign}{key} {scope}: {' '.join(code.split())[:160]}")
     hunks, lines, excerpt = [], [], []
@@ -93,7 +101,9 @@ def review(path, down_text, up_text, metadata):
             hunks.append(f"-{a+1},{b-a} +{c+1},{d-c}")
             lines.extend(down_lines[a:b] + up_lines[c:d])
             for sign, part in (("-", down_lines[a:b]), ("+", up_lines[c:d])):
-                excerpt.extend(sign + line.strip() for line in part if line.strip() and not line.lstrip().startswith("#"))
+                excerpt.extend(
+                    sign + line.strip() for line in part if line.strip() and not line.lstrip().startswith("#")
+                )
     if metadata:
         flags.add("注册字段 " + ",".join(metadata))
     if HW.search("\n".join(lines)):
@@ -138,5 +148,12 @@ def review(path, down_text, up_text, metadata):
         # Include a real changed line even when only helper implementation, imports or path literals differ.
         description = " / ".join(sorted(flags)) or "测试体、导入或辅助逻辑变化"
     module = str(PurePosixPath(path).parent)
-    return [path, module, "共有文件有差异", description, "按行号复查两侧源码", " | ".join(hunks),
-            json.dumps({"symbols": evidence, "changed_lines_sample": excerpt[:12]}, ensure_ascii=False)]
+    return [
+        path,
+        module,
+        "共有文件有差异",
+        description,
+        "按行号复查两侧源码",
+        " | ".join(hunks),
+        json.dumps({"symbols": evidence, "changed_lines_sample": excerpt[:12]}, ensure_ascii=False),
+    ]

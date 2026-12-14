@@ -38,9 +38,7 @@ from miles.utils.types import Sample
 _INSTANCE_ID = "0123456789abcdef-0"
 
 
-def _create_session(
-    url: str, *, extra_key: str | None = None, max_seq_len: int | None = None
-) -> str:
+def _create_session(url: str, *, extra_key: str | None = None, max_seq_len: int | None = None) -> str:
     body = {}
     if extra_key is not None:
         body["extra_key"] = extra_key

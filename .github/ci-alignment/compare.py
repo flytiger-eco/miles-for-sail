@@ -15,8 +15,10 @@ from file_changes import review
 HERE = Path(__file__).resolve().parent
 REPOS = ("radixark/miles", "flytiger-eco/miles-for-sail")
 SHAS = ("4998bbe87cfd6486f2567a9422c4b27b1f3e4708", "9db1e56d3d4940e196e3e1d55c4af273d0623101")
-INPUT_DIGESTS = ("68f18673520a976a06f3f3099774dcd753546241c95c00e461248f43af3720bd",
-                 "03da0796865cb2354466352f599e642881bbe35dc60df7b6cec779ebe3a554fc")
+INPUT_DIGESTS = (
+    "68f18673520a976a06f3f3099774dcd753546241c95c00e461248f43af3720bd",
+    "03da0796865cb2354466352f599e642881bbe35dc60df7b6cec779ebe3a554fc",
+)
 PRODUCT = {
     "_build-pr-ci-image": "按需构建或复用的 PR 镜像及 tag_available 等输出",
     "_run-ci": "硬件测试结果、运行日志及相应周期的指标",
@@ -70,8 +72,12 @@ def blob(data):
 
 def check_source(root, expected):
     digest = hashlib.sha256()
-    files = [p for directory in ("tests", ".github/workflows") for p in (root / directory).rglob("*")
-             if p.is_file() and "__pycache__" not in p.parts]
+    files = [
+        p
+        for directory in ("tests", ".github/workflows")
+        for p in (root / directory).rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts
+    ]
     for path in sorted(files):
         digest.update(path.relative_to(root).as_posix().encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     if digest.hexdigest() != expected:
@@ -84,7 +90,7 @@ def inventory_workflows(out, roots, sides):
     for name in names:
         pair = [side["workflows"].get(name) for side in sides]
         shas, triggers = [], []
-        for index, (root, wf) in enumerate(zip(roots, pair)):
+        for index, (root, wf) in enumerate(zip(roots, pair, strict=True)):
             if wf is None:
                 shas.append("")
                 triggers.append("")
@@ -105,17 +111,42 @@ def inventory_workflows(out, roots, sides):
                         if "artifact@" in step["uses"]:
                             artifacts.append([step["uses"], step.get("with", {})])
                     run = step.get("run", "")
-                    scripts.update(re.findall(r"(?:\.github/|tests/|docker/|scripts/|tools/)[\w./-]+\.(?:py|sh|ya?ml)\b", run))
+                    scripts.update(
+                        re.findall(r"(?:\.github/|tests/|docker/|scripts/|tools/)[\w./-]+\.(?:py|sh|ya?ml)\b", run)
+                    )
                     scripts.update(re.findall(r"(?:python3?|uv run python)\s+(?:-S\s+)?-m\s+([\w.]+)", run))
-                jobs.append(dict(repo=REPOS[index], workflow=name, job=jid, source=f"https://github.com/{REPOS[index]}/blob/{SHAS[index]}/{rel}",
-                                 events=wf["on"], needs=job.get("needs", []), job_if=job.get("if", ""), step_if=step_gates,
-                                 runs_on=job.get("runs-on", ""), job_inputs=job.get("with", {}), matrix=job.get("strategy", {}).get("matrix", {}),
-                                 calls=sorted(actions), scripts=sorted(scripts), artifacts=artifacts,
-                                 outputs=sorted(job.get("outputs", {}))))
-        status = ("下游专有" if not pair[0] else "上游独有" if not pair[1] else "相同" if shas[0] == shas[1] else "同名有差异")
+                jobs.append(
+                    dict(
+                        repo=REPOS[index],
+                        workflow=name,
+                        job=jid,
+                        source=f"https://github.com/{REPOS[index]}/blob/{SHAS[index]}/{rel}",
+                        events=wf["on"],
+                        needs=job.get("needs", []),
+                        job_if=job.get("if", ""),
+                        step_if=step_gates,
+                        runs_on=job.get("runs-on", ""),
+                        job_inputs=job.get("with", {}),
+                        matrix=job.get("strategy", {}).get("matrix", {}),
+                        calls=sorted(actions),
+                        scripts=sorted(scripts),
+                        artifacts=artifacts,
+                        outputs=sorted(job.get("outputs", {})),
+                    )
+                )
+        status = (
+            "下游专有"
+            if not pair[0]
+            else "上游独有" if not pair[1] else "相同" if shas[0] == shas[1] else "同名有差异"
+        )
         target = name if pair[1] else "main 缺少此文件"
         rows.append([name, status, target, *triggers, PRODUCT[Path(name).stem], *shas])
-    tsv(out, "workflows.tsv", "workflow status downstream_entry up_events down_events product_or_effect up_blob down_blob", rows)
+    tsv(
+        out,
+        "workflows.tsv",
+        "workflow status downstream_entry up_events down_events product_or_effect up_blob down_blob",
+        rows,
+    )
     (out / "workflow-jobs.jsonl").write_text("".join(packed(j) + "\n" for j in jobs))
 
 
@@ -125,14 +156,16 @@ def compare_sources(out, roots, sides):
     for key in sorted(set(reg_maps[0]) | set(reg_maps[1])):
         path, hw = key.split("|")
         pair = [mapping.get(key) for mapping in reg_maps]
+
         def fields(reg):
             return {k: v for k, v in reg.items() if k not in ("filename", "backend")} if reg else {}
+
         a, b = map(fields, pair)
         # cluster_backends is a new registry field; it only has execution meaning on CUDA.
         keys = sorted(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
         reg_rows.append([path, hw, packed(a) if a else "", packed(b) if b else "", ",".join(keys)])
         if a and b:
-            comparable = [k for k in keys if k != "cluster_backends" or hw == "CUDA" and a[k] != ["kubernetes","ray"]]
+            comparable = [k for k in keys if k != "cluster_backends" or hw == "CUDA" and a[k] != ["kubernetes", "ray"]]
             changes_by_file.setdefault(path, set()).update(comparable)
         else:
             changes_by_file.setdefault(path, set()).add(hw + " 注册增减")
@@ -145,7 +178,12 @@ def compare_sources(out, roots, sides):
         up, down = [s.decode() if s is not None else None for s in pair]
         row = review(path, down, up, sorted(changes_by_file.get(path, ())))
         rows.append(row + [blob(data) if data is not None else "" for data in pair])
-    tsv(out, "test-files.tsv", "file module status change_or_coverage disposition hunks_down_to_up evidence up_blob down_blob", rows)
+    tsv(
+        out,
+        "test-files.tsv",
+        "file module status change_or_coverage disposition hunks_down_to_up evidence up_blob down_blob",
+        rows,
+    )
 
 
 def explain(key, sa, sb, a, b):
@@ -182,7 +220,7 @@ def compare_scenarios(out, sides):
         sid = scenario["id"]
         a, b = [s["scenarios"][sid] for s in sides]
         decisions[sid] = [a["evidence"], b["evidence"]]
-        for side, r in zip(REPOS, (a, b)):
+        for side, r in zip(REPOS, (a, b), strict=True):
             counts = []
             for field in ("candidates", "routed"):
                 count = Counter(k.split("|")[1] for k in r[field])
@@ -190,7 +228,9 @@ def compare_scenarios(out, sides):
             summary.append([sid, side, r["evidence"].get("cadence", "single-file"), *counts])
         keys = {key for r in (a, b) for mode in ("candidates", "routed") for key in r[mode]}
         for key in sorted(keys):
-            ac, bc, ar, br = (r[m].get(key, "") for m, r in (("candidates", a), ("candidates", b), ("routed", a), ("routed", b)))
+            ac, bc, ar, br = (
+                r[m].get(key, "") for m, r in (("candidates", a), ("candidates", b), ("routed", a), ("routed", b))
+            )
             if ac == bc and ar == br:
                 continue
             path, hw = key.split("|")
@@ -201,9 +241,21 @@ def compare_scenarios(out, sides):
                 section = "§8 单文件重跑"
             reason = explain(key, *sides, a, b)
             assert reason, (sid, key)
-            delta.append([sid, hw, path if ac or ar else "", ac, ar, path if bc or br else "", bc, br, reason, section])
-    tsv(out, "scenario-summary.tsv", "scenario repo cadence candidate_CPU candidate_CUDA candidate_ROCM routed_CPU routed_CUDA routed_ROCM", summary)
-    tsv(out, "selection-diff.tsv", "scenario backend up_file up_candidate_suite up_routed_stage down_file down_candidate_suite down_routed_stage reason todo", delta)
+            delta.append(
+                [sid, hw, path if ac or ar else "", ac, ar, path if bc or br else "", bc, br, reason, section]
+            )
+    tsv(
+        out,
+        "scenario-summary.tsv",
+        "scenario repo cadence candidate_CPU candidate_CUDA candidate_ROCM routed_CPU routed_CUDA routed_ROCM",
+        summary,
+    )
+    tsv(
+        out,
+        "selection-diff.tsv",
+        "scenario backend up_file up_candidate_suite up_routed_stage down_file down_candidate_suite down_routed_stage reason todo",
+        delta,
+    )
     (out / "decisions.json").write_text(json.dumps(decisions, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
 
 
@@ -214,12 +266,14 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     roots = [args.upstream.resolve(), args.downstream.resolve()]
-    for root, expected in zip(roots, INPUT_DIGESTS):
+    for root, expected in zip(roots, INPUT_DIGESTS, strict=True):
         check_source(root, expected)
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    sides = [json.loads(subprocess.check_output([sys.executable, "-B", str(HERE / "snapshot.py"), repo], cwd=root))
-             for repo, root in zip(REPOS, roots)]
+    sides = [
+        json.loads(subprocess.check_output([sys.executable, "-B", str(HERE / "snapshot.py"), repo], cwd=root))
+        for repo, root in zip(REPOS, roots, strict=True)
+    ]
     inventory_workflows(out, roots, sides)
     compare_sources(out, roots, sides)
     compare_scenarios(out, sides)
