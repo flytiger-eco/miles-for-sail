@@ -12,7 +12,7 @@ GPU CI runs inside `radixark/miles`. This doc maps which Dockerfiles exist, the 
 | `docker/Dockerfile`      | `radixark/miles` (CUDA)  | `docker-build.yml`, `release-docker.yml` |
 | `docker/Dockerfile.rubin` | Vera Rubin (aarch64/SM107) | `docker-build.yml` (`rubin` manual variant) |
 | `docker/Dockerfile.tpu` | TPU v7x through torch_tpu (x86_64) | `docker-build.yml` (`tpu` variant, rolling `dev-tpu`) |
-| `docker/Dockerfile.sail` | SAIL platform (Zhenwu M890, x86_64) | Manual builds only (`--variant sail`) |
+| `docker/Dockerfile.sail` | SAIL platform (Zhenwu M890, x86_64) | `ppu-docker-build.yml` builds PRs targeting `main` that change `docker/**`. A push to `main` changing the same directory publishes `ghcr.io/flytiger-eco/miles-for-sail:dev-sail` and its timestamped tag. |
 | `docker/Dockerfile.rocm` | AMD ROCm (MI35x, MI30x) | `docker-build.yml` (`rocm*-mi35x`, `rocm10-mi30x` variants) |
 | `docker/Dockerfile.cu12` | Deprecated CUDA 12.9 (x86_64), unmaintained | Manual builds only |
 
