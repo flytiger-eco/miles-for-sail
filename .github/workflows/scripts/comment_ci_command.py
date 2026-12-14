@@ -22,7 +22,6 @@ CLEAR_EXACT_LABELS = frozenset({"nightly", "bypass-fastfail"})
 RERUN_WORKFLOWS = (
     ("pre-commit.yml", ".github/workflows/pre-commit.yml"),
     ("pr-test.yml", ".github/workflows/pr-test.yml"),
-    ("pr-test-rocm.yml", ".github/workflows/pr-test-rocm.yml"),
 )
 COMMAND_PATTERN = re.compile(r"/(run-(?:ci|on)-[A-Za-z0-9][A-Za-z0-9_.-]*|bypass-fastfail)")
 # Label-family markers and "/rerun-test" must parse as one exact command or

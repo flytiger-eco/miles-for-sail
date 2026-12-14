@@ -4,6 +4,8 @@ description: How CI stages are defined, how a test's suite maps to a stage, and 
 ---
 A *stage* is one CI job in a Miles CI workflow. A *suite* is the `suite=` value a test declares in `register_*_ci(...)`. Stage names and suite names are the same set, mapped **1:1**: a test runs in exactly the stage whose name equals its `suite`.
 
+The ROCm stages in this reference describe upstream Miles. The SAIL fork schedules no ROCm jobs. Its M890 image workflow is documented in [M890 image CI](02-docker-build.md#m890-image-ci).
+
 ## Suite → stage mapping
 
 The canonical suite list is `CI_SUITES` in `tests/ci/run_suite.py`, grouped by hardware backend (CPU / CUDA / ROCm). Cadence does not change this inventory: regular, nightly, weekly, and release runs use the same stages. Every CPU and CUDA entry has one matching job in `pr-test.yml` or its B200 child `_run-ci-b200.yml`; every ROCm entry has its matching job in `pr-test-rocm.yml`, and the external nightly described below runs the same ROCm suites. A test picks its stage purely by `suite=`; the stage job runs `run_suite.py --suite <name>`, which collects exactly the tests carrying that suite.
@@ -123,7 +125,7 @@ Without a dispatch label nothing leaves its home stage, so scheduled and called 
 
 ### ROCm PR/nightly/weekly mirror
 
-The [shared CUDA/ROCm rules](#shared-by-cuda-and-rocm) apply. This section contains only ROCm-specific behavior:
+The following jobs run in upstream Miles and its external nightly. The [shared CUDA/ROCm rules](#shared-by-cuda-and-rocm) apply.
 
 - **Repository.** `pr-test-rocm.yml` runs only in `radixark/miles`, whose MI350 runners it uses: `resolve-ci-policy`, which every other job needs, requires that repository.
 - **Spur execution.** `pr-test-rocm.yml` runs GPU suites through `_run-ci-rocm.yml`; see the [stage roster](#stage-roster) for suites and shard counts. `num_gpus` sets each Spur job's allocation on Miles' two 8-GPU MI355X nodes. A 1-, 2-, or 4-GPU job sees only its allocated GPUs and can share a node; an 8-GPU job reserves the whole node. Login-node runner processes limit concurrency. There are no CPU jobs, and ROCm is outside the `release-ci` gate.

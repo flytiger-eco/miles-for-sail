@@ -167,28 +167,3 @@ def test_over_budget_file_does_not_fail_policy_or_other_files(tmp_path):
 def test_invalid_diff_yields_no_file_jobs(tmp_path):
     jobs, _, _ = _plan(tmp_path, b"invalid", ["run-ci-amd"])
     assert jobs == []
-
-
-def test_workflow_uses_separate_planner_and_shared_file_queue():
-    workflow = (ROOT / ".github/workflows/pr-test-rocm.yml").read_text()
-    job = workflow.split("\n  changed-rocm-file:\n", 1)[1]
-    manual = (ROOT / ".github/workflows/run-ci-file.yml").read_text().split("\n  run-rocm-file:\n", 1)[1]
-    assert "python -S -m tests.ci.rocm_file_plan" in workflow
-    assert "if: github.event_name == 'pull_request' && !inputs.cadence" in workflow
-    assert "SKIPPED_STAGES: ${{ steps.resolve.outputs.skipped_stages }}" in workflow
-    assert "rocm_file_jobs: ${{ steps.rocm-files.outputs.rocm_file_jobs }}" in workflow
-    assert "needs: [resolve-ci-policy, resolve-ci-image]" in job
-    assert "needs.resolve-ci-image.result == 'success'" in job
-    assert "container_image: ${{ needs.resolve-ci-image.outputs.container_image }}" in job
-    assert (
-        "(steps.rocm-files.outputs.rocm_file_jobs || '[]') != '[]'"
-        in workflow.split("  resolve-ci-policy:", 1)[1].split("    steps:", 1)[0]
-    )
-    assert "ref: ${{ github.sha }}" in job
-    assert "execute_command: ${{ matrix.execute_command }}" in job
-    assert "num_gpus: ${{ fromJSON(matrix.num_gpus) }}" in job
-    assert "withhold_runner_secrets:" in job
-    for source in (job, manual):
-        assert "group: rocm-file-run" in source
-        assert "cancel-in-progress: false" in source
-        assert "queue: max" in source

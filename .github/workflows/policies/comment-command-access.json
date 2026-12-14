@@ -30,7 +30,6 @@
       "allowed_labels": [
         "bypass-fastfail",
         "run-ci-agentic",
-        "run-ci-amd",
         "run-ci-blackwell-only",
         "run-ci-ckpt",
         "run-ci-deploy",

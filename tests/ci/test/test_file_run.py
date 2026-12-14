@@ -18,10 +18,9 @@ from tests.ci.run_suite import CI_SUITES
 register_cpu_ci(est_time=1, suite="stage-a-cpu", labels=[])
 
 
-@pytest.mark.parametrize("hw", ["cuda", "rocm"])
 @pytest.mark.parametrize("published", [False, True])
 @pytest.mark.parametrize("pin", ["", "debug"])
-def test_comment_file_run_uses_a_pin_or_its_published_pr_image(tmp_path, hw, published, pin):
+def test_comment_file_run_uses_a_pin_or_its_published_pr_image(tmp_path, published, pin):
     root = Path(__file__).resolve().parents[3]
     workflow = yaml.safe_load((root / ".github/workflows/run-ci-file.yml").read_text())
     steps = workflow["jobs"]["resolve-file-run"]["steps"]
@@ -30,21 +29,12 @@ def test_comment_file_run_uses_a_pin_or_its_published_pr_image(tmp_path, hw, pub
     binary = tmp_path / "docker"
     binary.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$CALLS"\n' + f"exit {0 if published else 1}\n")
     binary.chmod(0o755)
-    # Exercise the real workflow branch; the public HTTP helper has its own
-    # status/error tests, so stub only its CLI here.
-    python = tmp_path / "python3"
-    python.write_text(
-        '#!/bin/sh\nprintf "%s\\n" "$*" > "$CALLS"\n'
-        + ('printf "pr-42-rocm10-mi35x\\n"\n' if published else 'printf "\\n"\n')
-    )
-    python.chmod(0o755)
     subprocess.run(
         ["bash", "-c", step["run"]],
         check=True,
         env={
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "CI_HW": hw,
             "CI_IMAGE_TAG": pin,
             "PULL_NUMBER": "42",
             "GITHUB_REPOSITORY": "example/miles-copy",
@@ -52,16 +42,12 @@ def test_comment_file_run_uses_a_pin_or_its_published_pr_image(tmp_path, hw, pub
             "GITHUB_OUTPUT": str(output),
         },
     )
-    tag = "pr-42-rocm10-mi35x" if hw == "rocm" else "pr-42"
-    expected = pin or (tag if published else ("" if hw == "rocm" else "dev"))
+    expected = pin or ("pr-42" if published else "dev")
     assert output.read_text() == f"tag={expected}\n"
     if pin:
         assert not calls.exists()
     else:
-        if hw == "rocm":
-            assert ".github/workflows/scripts/rocm_pr_image.py 42" in calls.read_text()
-        else:
-            assert f"example/miles-copy:{tag}" in calls.read_text()
+        assert "example/miles-copy:pr-42" in calls.read_text()
     resolver = next(step for step in steps if step.get("id") == "resolve")
     assert resolver["env"]["CI_IMAGE_TAG"] == "${{ steps.image.outputs.tag }}"
 
@@ -169,9 +155,9 @@ def test_unregistered_file_is_a_hard_error():
         plan_file_run([_make("tests/e2e/x/test_a.py")], "tests/e2e/x/test_missing.py", "dev")
 
 
-def test_rocm_only_file_suggests_explicit_hardware():
+def test_rocm_only_file_cannot_be_rerun_by_comment():
     tests = [_make("tests/e2e/x/test_a.py", backend=HWBackend.ROCM, suite="stage-c-8-gpu-mi350")]
-    with pytest.raises(FileRunError, match="use /rerun-test .* --hw rocm"):
+    with pytest.raises(FileRunError, match="no CPU or CUDA registration for /rerun-test"):
         plan_file_run(tests, "tests/e2e/x/test_a.py", "dev")
 
 
@@ -391,7 +377,7 @@ def test_target_workflow_keeps_orchestration_trusted_and_checks_out_exact_head()
     assert 'run-name: "/rerun-test ' in workflow
     assert workflow.count("actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683") == 4
     assert workflow.count("ref: ${{ inputs.head_sha }}") == 4
-    assert workflow.count("plan_already_resolved: true") == 3
+    assert workflow.count("plan_already_resolved: true") == 2
     assert "path: pr-source" in workflow
     assert "CI_SOURCE_ROOT: ${{ github.workspace }}/pr-source" in workflow
     assert "run: python3 -S -m tests.ci.file_run" in workflow
@@ -409,11 +395,6 @@ def test_target_workflow_keeps_orchestration_trusted_and_checks_out_exact_head()
     assert (
         "WANDB_API_KEY: ${{ needs.resolve-file-run.outputs.head_is_fork != 'true' && secrets.WANDB_API_KEY || '' }}"
     ) in workflow
-    rocm = workflow.split("  run-rocm-file:\n", 1)[1].split("  run-cpu-file:\n", 1)[0]
-    assert (
-        "AMD_WANDB_API_KEY: ${{ needs.resolve-file-run.outputs.head_is_fork != 'true' && secrets.AMD_WANDB_API_KEY || '' }}"
-    ) in rocm
-    assert "secrets.WANDB_API_KEY" not in rocm
     assert (
         "HF_TOKEN: ${{ needs.resolve-file-run.outputs.head_is_fork != 'true' && secrets.HF_TOKEN || '' }}"
     ) in workflow
@@ -434,18 +415,8 @@ def test_target_workflow_keeps_orchestration_trusted_and_checks_out_exact_head()
     assert workflow.count("pull-requests: write") == 2
     report_job = workflow.split("  report-file-run:", 1)[1]
     assert "actions: read" in report_job
-    assert "needs: [announce-file-run, resolve-file-run, run-cuda-file, run-cpu-file, run-rocm-file]" in report_job
-    assert "FILE_RUN_ROCM_RESULT: ${{ needs.run-rocm-file.result }}" in report_job
-    rocm_job = workflow.split("  run-rocm-file:", 1)[1].split("  run-cpu-file:", 1)[0]
-    assert "uses: ./.github/workflows/_run-ci-rocm.yml" in rocm_job
-    assert "group: rocm-file-run" in rocm_job
-    assert "cancel-in-progress: false" in rocm_job
-    assert "queue: max" in rocm_job
-    assert "inputs.hw == 'rocm' && '-rocm' || ''" in workflow
-    assert "FILE_RUN_ROCM_TIMEOUT: ${{ needs.resolve-file-run.outputs.rocm_timeout }}" in report_job
-    assert "withhold_runner_secrets: ${{ needs.resolve-file-run.outputs.head_is_fork == 'true' }}" in rocm_job
-    assert "num_gpus: ${{ fromJSON(needs.resolve-file-run.outputs.num_gpus) }}" in rocm_job
-    assert "execute_command: ${{ needs.resolve-file-run.outputs.execute_command }}" in rocm_job
+    assert "needs: [announce-file-run, resolve-file-run, run-cuda-file, run-cpu-file]" in report_job
+    assert "run-rocm-file" not in workflow
     assert "execute_command: ${{ steps.resolve.outputs.execute_command }}" in workflow
     assert "if: always()" in report_job
     assert "python3 tests/ci/run_suite.py --hw cuda" in workflow
@@ -453,7 +424,7 @@ def test_target_workflow_keeps_orchestration_trusted_and_checks_out_exact_head()
     assert "--test-file '${{ inputs.test_file }}'" in workflow
     # CPU wraps pytest in the file timeout; CUDA hands it to run_suite, whose
     # per-file timer covers only the test, as in stage runs.
-    cuda_job = workflow.split("  run-cuda-file:", 1)[1].split("  run-rocm-file:", 1)[0]
+    cuda_job = workflow.split("  run-cuda-file:", 1)[1].split("  run-cpu-file:", 1)[0]
     assert "timeout --signal" not in cuda_job
     assert "--timeout-per-file '${{ needs.resolve-file-run.outputs.timeout_seconds }}'" in cuda_job
     assert workflow.count("timeout --signal=TERM --kill-after=30s") == 1

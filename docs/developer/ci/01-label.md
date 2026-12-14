@@ -66,7 +66,7 @@ The PR-comment entrypoint is a command gateway rather than a label handler. Each
 
 After the CI App is enabled, post `/<label>` as the entire comment on an open PR to append that exact label. The label must be a supported `run-ci-*` label or `bypass-fastfail` and must be listed in `.github/workflows/policies/comment-command-access.json`; for example, `/run-ci-short` appends only `run-ci-short`, while `/bypass-fastfail` appends only `bypass-fastfail`.
 
-A label command permits leading and trailing whitespace only; it cannot include arguments, prose, or a second command. Only `/rerun-test` takes arguments: one test-file path and an optional `--hw rocm` suffix. If the label is already present, the request succeeds as a no-op and does not emit another `labeled` event or rerun CI.
+A label command permits leading and trailing whitespace only; it cannot include arguments, prose, or a second command. `/rerun-test` accepts one test-file path in the SAIL fork. If the label is already present, the request succeeds as a no-op and does not emit another `labeled` event or rerun CI.
 
 Who may run each command — the identity bindings, the access groups in `.github/workflows/policies/comment-command-access.json`, the tier constraints, and the fork containment rule — is specified in [Command Identity](/developer/ci/05-command-identity). One label-specific resource fact stays here: the policy's `commands.add_label.allowed_labels` array controls which exact labels can be added through comments, and adding a `KNOWN_LABELS` entry does not expose it automatically.
 
@@ -76,7 +76,7 @@ The gateway controls only the delegated comment path; it does not restrict users
 
 Post `/clear-labels` as the entire comment to remove every current label whose name starts with `run-ci` or `run-on-`, plus `nightly` and `bypass-fastfail`. All other PR labels are preserved. Each removal triggers the [PR workflow restart](/developer/ci/00-stage) with the remaining labels. On a PR based on the default branch, ordinary CI remains enabled; on a PR based on another branch, removing the last `run-ci*` label stops `PR Test` from starting jobs.
 
-Post `/rerun-failed-ci` as the entire comment to request failed-job reruns for the current open PR head. The handler considers only the latest run of each allowlisted PR workflow: `pre-commit.yml`, `pr-test.yml`, and `pr-test-rocm.yml`. A latest run is rerun only when it belongs to this PR and exact head SHA and has completed with conclusion `failure`.
+Post `/rerun-failed-ci` as the entire comment to request failed-job reruns for the current open PR head. The handler considers only the latest run of each allowlisted PR workflow: `pre-commit.yml` and `pr-test.yml` in the SAIL fork. A latest run is rerun only when it belongs to this PR and exact head SHA and has completed with conclusion `failure`.
 
 Successful, skipped, cancelled, queued, or in-progress runs are not rerun, and a newer run prevents an older failure of the same workflow from being revived. The command does not touch CodeQL, `pull_request_target`, cleanup, scheduled, manually dispatched, or other control-plane workflows.
 
@@ -84,13 +84,13 @@ GitHub can omit `pull_requests` from fork workflow-run payloads. For a fork, the
 
 Post `/rerun-test <test-file>` as the entire comment to run one registered test file on the PR's current head, e.g. `/rerun-test tests/e2e/precision/test_hf_attention_cp_relayout.py`. Despite the name, this dispatches a fresh workflow and does not require the test to have run previously. The handler accepts only a repo-relative path under the registry scan roots (`tests/e2e`, `tests/fast`, `tests/fast-gpu`, `tests/ci`), then dispatches the fixed default-branch `.github/workflows/run-ci-file.yml` with the PR number, exact head SHA, and file path as inputs.
 
-For AMD, post the whole command with the ROCm selector:
+Upstream `radixark/miles` also supports the following AMD command. The SAIL fork does not accept the `--hw rocm` selector or the `/run-ci-amd` label command.
 
 ```text
 /rerun-test tests/fast-gpu/kernels/position/test_rope.py --hw rocm
 ```
 
-The plain command uses the CPU/CUDA registration. With `--hw rocm`, the resolver uses the file's enabled ROCm registration, and its suite supplies the GPU count for Spur. A file with more than one enabled ROCm registration fails resolution with the suite names. ROCm file runs take their image from the PR body's `ci-rocm-image-tag:`, as ROCm PR CI does, and otherwise use its default image; `ci-image-tag:` applies to CUDA runs only. ROCm file requests use the same access group as CUDA single-file reruns. On pull requests, `run-ci-amd` also [plans file jobs for changed ROCm tests outside the selected regular suites](00-stage.md#rocm-prnightlyweekly-mirror) within the changed-file limit.
+The plain command uses the CPU/CUDA registration. In upstream Miles, with `--hw rocm`, the resolver uses the file's enabled ROCm registration, and its suite supplies the GPU count for Spur. A file with more than one enabled ROCm registration fails resolution with the suite names. ROCm file runs take their image from the PR body's `ci-rocm-image-tag:`, as ROCm PR CI does, and otherwise use its default image; `ci-image-tag:` applies to CUDA runs only. ROCm file requests use the same access group as CUDA single-file reruns. On pull requests, `run-ci-amd` also [plans file jobs for changed ROCm tests outside the selected regular suites](00-stage.md#rocm-prnightlyweekly-mirror) within the changed-file limit.
 
 Merging the PR cancels its unfinished `Rerun Test` runs, including runs waiting for a runner or queued behind another run of the same file. The trusted `cancel-merged-file-ci.yml` workflow matches the PR number in the file run's name; it leaves completed runs and other PRs alone. Closing without merging does not cancel file runs. While the PR is open, repeated requests for the same file retain their existing queue order.
 

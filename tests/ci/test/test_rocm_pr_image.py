@@ -4,9 +4,7 @@ import importlib.util
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 
 import pytest
 import yaml
@@ -20,73 +18,6 @@ SPEC = importlib.util.spec_from_file_location("rocm_image_inputs", ROOT / "docke
 IMAGE_INPUTS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(IMAGE_INPUTS)
 VARIANT = "rocm10-mi35x-pr"
-LOOKUP_SPEC = importlib.util.spec_from_file_location(
-    "rocm_pr_lookup", ROOT / ".github/workflows/scripts/rocm_pr_image.py"
-)
-LOOKUP = importlib.util.module_from_spec(LOOKUP_SPEC)
-LOOKUP_SPEC.loader.exec_module(LOOKUP)
-
-
-@pytest.mark.parametrize("status", [200, 404, 401, 403, 429, 500])
-def test_public_tag_lookup_distinguishes_absence_from_errors(monkeypatch, status):
-    def open_url(request, *, timeout):
-        assert request.method == "HEAD"
-        assert (
-            request.full_url
-            == "https://hub.docker.com/v2/namespaces/radixark/repositories/miles/tags/pr-42-rocm10-mi35x"
-        )
-        assert not request.has_header("Authorization")
-        assert timeout == 30
-        if status != 200:
-            raise HTTPError(request.full_url, status, "fixture", {}, None)
-        from contextlib import nullcontext
-        from types import SimpleNamespace
-
-        return nullcontext(SimpleNamespace(status=200))
-
-    monkeypatch.setattr(LOOKUP, "urlopen", open_url)
-    if status in (200, 404):
-        assert LOOKUP.published_tag("42") == ("pr-42-rocm10-mi35x" if status == 200 else "")
-    else:
-        with pytest.raises(HTTPError):
-            LOOKUP.published_tag("42")
-
-
-@pytest.mark.parametrize("error", [URLError("network unavailable"), TimeoutError("timeout")])
-def test_public_lookup_network_errors_fail_without_defaulting(monkeypatch, capsys, error):
-    def fail(*args, **kwargs):
-        raise error
-
-    monkeypatch.setattr(LOOKUP, "urlopen", fail)
-    monkeypatch.setattr(sys, "argv", ["rocm_pr_image.py", "42"])
-    assert LOOKUP.main() == 1
-    assert capsys.readouterr().out == ""
-
-
-def test_rocm_file_lookup_withholds_hosted_login_and_propagates_errors(tmp_path):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/run-ci-file.yml").read_text())
-    steps = workflow["jobs"]["resolve-file-run"]["steps"]
-    login = next(step for step in steps if step.get("name") == "Login to Docker Hub")
-    assert login["if"] == "inputs.hw != 'rocm' && inputs.ci_image_tag == ''"
-    step = next(step for step in steps if step.get("id") == "image")
-    binary = tmp_path / "python3"
-    binary.write_text("#!/bin/sh\nexit 1\n")
-    binary.chmod(0o755)
-    output = tmp_path / "output"
-    result = subprocess.run(
-        ["bash", "-c", step["run"]],
-        cwd=ROOT,
-        env={
-            **os.environ,
-            "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "CI_HW": "rocm",
-            "CI_IMAGE_TAG": "",
-            "PULL_NUMBER": "42",
-            "GITHUB_OUTPUT": str(output),
-        },
-    )
-    assert result.returncode != 0
-    assert not output.exists()
 
 
 @pytest.fixture
@@ -152,16 +83,12 @@ def test_input_mapping_separates_common_and_hardware_paths(path, variants):
     "variant,path,eligible",
     [
         ("cu13", "requirements.txt", True),
-        (VARIANT, "requirements.txt", True),
         ("tpu", "requirements.txt", True),
-        (VARIANT, "docker/Dockerfile.rocm", True),
         ("cu13", "docker/Dockerfile.rocm", False),
-        (VARIANT, "docker/Dockerfile", False),
         ("cu13", "docker/Dockerfile", True),
         ("tpu", "docker/Dockerfile", False),
         ("tpu", "docker/tpu_patch/fix.patch", True),
         ("cu13", "docker/tpu_patch/fix.patch", False),
-        (VARIANT, "source.py", False),
     ],
 )
 def test_pr_eligibility_uses_common_and_hardware_inputs(repository, variant, path, eligible):
@@ -186,7 +113,7 @@ def test_pr_eligibility_uses_common_and_hardware_inputs(repository, variant, pat
         check=True,
         env={
             **os.environ,
-            "ARCH": {"cu13": "amd64", VARIANT: "rocm10-mi35x"}.get(variant, ""),
+            "ARCH": "amd64" if variant == "cu13" else "",
             "BASE_SHA": "older-event-base",
             "PR_NUMBER": "42",
             "GITHUB_REPOSITORY": "radixark/miles",
@@ -270,41 +197,6 @@ def test_image_precedence(tmp_path, monkeypatch, available, input_tag, body):
 def test_invalid_tags_are_rejected(tag):
     with pytest.raises(ValueError):
         rocm.container_image(tag)
-
-
-@pytest.mark.parametrize(
-    "published,rebuild,needs_image", [("", True, True), ("old", True, True), ("current", False, True)]
-)
-def test_registry_decision_uses_the_rocm_tag(tmp_path, published, rebuild, needs_image):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/_build-pr-ci-image.yml").read_text())
-    step = next(step for step in workflow["jobs"]["docker-decide"]["steps"] if step.get("id") == "decide")
-    binary = tmp_path / "docker"
-    binary.write_text(
-        "#!/bin/sh\n"
-        + f"printf '%s\\n' '{json.dumps({'config': {'Labels': {'miles.image-inputs': published}}})}'\n"
-        + 'printf "%s\\n" "$*" > "$CALLS"\n'
-    )
-    binary.chmod(0o755)
-    output, calls = tmp_path / "output", tmp_path / "calls"
-    subprocess.run(
-        ["bash", "-c", step["run"]],
-        cwd=ROOT,
-        check=True,
-        env={
-            **os.environ,
-            "PATH": f"{tmp_path}:{os.environ['PATH']}",
-            "CURRENT": "current",
-            "FORCE_REBUILD": "false",
-            "INSPECT_TAG": "true",
-            "PR_NUMBER": "123",
-            "ARCH": "rocm10-mi35x",
-            "GITHUB_REPOSITORY": "example/miles-copy",
-            "GITHUB_OUTPUT": str(output),
-            "CALLS": str(calls),
-        },
-    )
-    assert output.read_text() == f"needs_image={str(needs_image).lower()}\nrebuild={str(rebuild).lower()}\n"
-    assert "radixark/miles:pr-123-rocm10-mi35x" in calls.read_text()
 
 
 @pytest.mark.parametrize("github_repository", ["radixark/miles", "example/miles-copy"])

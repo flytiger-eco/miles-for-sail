@@ -27,8 +27,6 @@ on:
           - cu13-x86
           - cu13-aarch64
           - cu12-x86
-          - rocm724-mi35x
-          - rocm10-mi35x
       image_tag:
         description: 'Tag mode: latest, dev (rolling + timestamped), or custom'
         required: true
@@ -189,6 +187,7 @@ jobs:
     # push/dispatch: build; simulate_schedule runs the check but does not gate the manual build
     if: |
       always() &&
+      !startsWith(inputs.variant, 'rocm') &&
       (github.event_name != 'schedule' || needs.check-upstream.outputs.should_build == 'true')
     # Automatic builds (schedule, push) run one at a time: a build outlasts the poll
     # interval, and overlapping ones race to push dev / latest. A newer pending build

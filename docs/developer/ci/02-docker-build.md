@@ -13,7 +13,7 @@ GPU CI runs inside `radixark/miles`. This doc maps which Dockerfiles exist, the 
 | `docker/Dockerfile.rubin` | Vera Rubin (aarch64/SM107) | `docker-build.yml` (`rubin` manual variant) |
 | `docker/Dockerfile.tpu` | TPU v7x through torch_tpu (x86_64) | `docker-build.yml` (`tpu` variant, rolling `dev-tpu`) |
 | `docker/Dockerfile.sail` | SAIL platform (Zhenwu M890, x86_64) | [M890 image CI](#m890-image-ci) builds on PRs targeting `main` and pushes to `main`. |
-| `docker/Dockerfile.rocm` | AMD ROCm (MI35x, MI30x) | `docker-build.yml` (`rocm*-mi35x`, `rocm10-mi30x` variants) |
+| `docker/Dockerfile.rocm` | AMD ROCm (MI35x, MI30x) | Local build recipe in the SAIL fork. Upstream also offers ROCm variants through `docker-build.yml`. |
 | `docker/Dockerfile.cu12` | Deprecated CUDA 12.9 (x86_64), unmaintained | Manual builds only |
 
 
@@ -120,6 +120,8 @@ To inspect a variant's hash, run `python docker/image_inputs.py --variant rocm10
 To rebuild an eligible PR image when its inputs did not change — a moved base image, a floating dependency, a corrupt push — add the **`rebuild-ci-image`** label. It rebuilds every architecture, and it is also how a PR that selects no CUDA tests build-tests its image. The label does not select tests or make a PR whose build inputs match the base eligible. Every run rebuilds while the PR carries the label; remove it so later runs reuse the images.
 
 ### ROCm PR images
+
+This section describes upstream Miles. The SAIL fork builds its [M890 PR image](#m890-image-ci) independently and does not dispatch ROCm image builds.
 
 `pr-test-rocm.yml` calls `_build-pr-ci-image.yml` as `docker-build-rocm10-mi35x`, for the `rocm10-mi35x` entry of `PR_IMAGE_ARCHES` (variant `rocm10-mi35x-pr`), when the run selects ROCm tests (`needs_rocm_image`) or the PR carries `rebuild-ci-image`. Hashing, reuse, and `rebuild-ci-image` follow the CUDA rules above, except:
 

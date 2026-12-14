@@ -24,9 +24,7 @@ from __future__ import annotations
 import io
 import json
 import os
-import re
 import shlex
-import subprocess
 import sys
 import textwrap
 from dataclasses import replace
@@ -1141,51 +1139,3 @@ class TestRocmHistoryShadow:
             provenance=PROVENANCE,
             enforce=enforce,
         ) is (not enforce)
-
-
-class TestRocmNeonWorkflow:
-    def test_only_amd_credential_is_forwarded_for_rocm(self):
-        root = Path(__file__).parents[3]
-        pr_workflow = yaml.safe_load((root / ".github/workflows/pr-test-rocm.yml").read_text())
-        calls = [j for j in pr_workflow["jobs"].values() if j.get("uses") == "./.github/workflows/_run-ci-rocm.yml"]
-        assert len(calls) == 4
-        for job in calls:
-            assert job["secrets"]["AMD_NEON_DATABASE_URL"] == "${{ secrets.AMD_NEON_DATABASE_URL }}"
-            assert "NEON_DATABASE_URL" not in job["secrets"]
-        reusable = yaml.safe_load((root / ".github/workflows/_run-ci-rocm.yml").read_text())
-        triggers = reusable.get("on", reusable.get(True))
-        assert triggers["workflow_call"]["secrets"]["AMD_NEON_DATABASE_URL"]["required"] is False
-        step = next(s for s in reusable["jobs"]["run"]["steps"] if s.get("name") == "Run tests on a cluster node")
-        assert step["env"]["AMD_NEON_DATABASE_URL"] == "${{ secrets.AMD_NEON_DATABASE_URL }}"
-        assert "NEON_DATABASE_URL" not in step["env"]
-        assert step["env"]["PGCONNECT_TIMEOUT"] == "10"
-        manual = yaml.safe_load((root / ".github/workflows/run-ci-file.yml").read_text())
-        rocm = manual["jobs"]["run-rocm-file"]["secrets"]
-        assert rocm["AMD_NEON_DATABASE_URL"] == (
-            "${{ needs.resolve-file-run.outputs.head_is_fork != 'true' && secrets.AMD_NEON_DATABASE_URL || '' }}"
-        )
-        assert "NEON_DATABASE_URL" not in rocm
-        assert "NEON_DATABASE_URL" in manual["jobs"]["run-cuda-file"]["secrets"]
-        job_script = (root / ".github/workflows/scripts/spur/job.sh").read_text()
-        names = re.search(r"CONTAINER_ENV=\((.*?)\)", job_script, re.S).group(1).split()
-        assert "AMD_NEON_DATABASE_URL" in names
-        assert "NEON_DATABASE_URL" not in names
-
-    @pytest.mark.parametrize("fork", [False, True])
-    def test_fork_file_launch_withholds_amd_key(self, tmp_path, fork):
-        root = Path(__file__).parents[3]
-        reusable = yaml.safe_load((root / ".github/workflows/_run-ci-rocm.yml").read_text())
-        step = next(s for s in reusable["jobs"]["run"]["steps"] if s.get("name") == "Run tests on a cluster node")
-        stub = tmp_path / ".github/workflows/scripts/spur/launch.sh"
-        stub.parent.mkdir(parents=True)
-        stub.write_text('printf "%s" "${AMD_NEON_DATABASE_URL-unset}"\n')
-        command = step["run"].replace("${{ inputs.num_gpus }}", "2")
-        result = subprocess.run(
-            ["bash", "-c", command],
-            cwd=tmp_path,
-            env={**os.environ, "WITHHOLD_RUNNER_SECRETS": str(fork).lower(), "AMD_NEON_DATABASE_URL": "amd-fixture"},
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        assert result.stdout == ("unset" if fork else "amd-fixture")

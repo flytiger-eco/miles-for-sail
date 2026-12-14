@@ -92,7 +92,7 @@ def plan_file_run(
     supported = [t for t in registrations if t.backend in requested]
     if not supported:
         if hw == "auto":
-            raise FileRunError(f"{test_file} is registered only for ROCm; use /rerun-test {test_file} --hw rocm")
+            raise FileRunError(f"{test_file} has no CPU or CUDA registration for /rerun-test")
         raise FileRunError(f"{test_file} has no {hw.upper()} CI registration")
     if hw == "rocm":
         enabled = [t for t in supported if t.disabled is None]

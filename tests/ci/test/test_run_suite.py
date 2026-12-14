@@ -5,7 +5,7 @@ These cover the Python-side policy and label pipeline:
 * `strip_run_ci_prefix`: empty input, prefix stripping, silent skip of
   workflow-only labels, warning on other non-prefixed inputs.
 * `resolve_policy`: explicit cadence + raw labels -> selection and fast-fail.
-* The PR workflow seams: one adapter resolves trigger facts and every CUDA/ROCm stage consumes its outputs.
+* The PR workflow seams: one adapter resolves trigger facts and each scheduled stage consumes its outputs.
 * `filter_tests`: include-set selection, including CPU always-on coverage and
   GPU domain labels; a scope subtraction is not a per-test veto; `perf` selects nothing.
 * `run_cpu_tests`: one pytest per CPU suite, each `perf` file alone within its timeout.
@@ -792,102 +792,18 @@ class TestWorkflowScopeSeam:
         assert reusable.count("github.event.action != 'closed'") == 2
 
 
-class TestRocmWorkflowScopeSeam:
-    @staticmethod
-    def _workflow() -> str:
-        return (Path(__file__).resolve().parents[3] / ".github" / "workflows" / "pr-test-rocm.yml").read_text()
-
-    def test_closed_pr_cancels_without_starting_resolvers_or_gpu_jobs(self):
-        workflow = self._workflow()
-        assert (
-            "group: pr-test-rocm-${{ github.event.number || github.event.schedule || inputs.ref || github.run_id }}"
-            in workflow
-        )
-        assert "cancel-in-progress: true" in workflow
-        header = workflow.split("  resolve-ci-policy:\n", 1)[1].split("    runs-on:", 1)[0]
-        assert "if: github.repository == 'radixark/miles' && github.event.action != 'closed'" in header
-        image = workflow.split("  resolve-ci-image:\n", 1)[1].split("    runs-on:", 1)[0]
-        build = workflow.split("  docker-build-rocm10-mi35x:\n", 1)[1].split("  resolve-ci-image:\n", 1)[0]
-        assert "github.event.action != 'closed'" in build
-        assert "needs: [resolve-ci-policy]" in build
-        assert "arch: rocm10-mi35x" in build
-        assert "needs: [resolve-ci-policy, docker-build-rocm10-mi35x]" in image
-        assert "needs.docker-build-rocm10-mi35x.result == 'success'" in image
-        stage = workflow.split("  stage-c-4-gpu-mi350:\n", 1)[1]
-        assert "needs.resolve-ci-policy.result == 'success'" in stage
-
-    def test_pr_schedules_and_dispatch_share_policy(self):
-        workflow = self._workflow()
-        assert (
-            "pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, closed]"
-            in workflow
-        )
-        assert "pull_request_target:" not in workflow
-        configured = set(re.findall(r"^\s+- cron: ['\"]([^'\"]+)['\"]\s*$", workflow, flags=re.MULTILINE))
-        assert configured <= set(SCHEDULE_POLICIES)
-        assert "timezone:" not in workflow
-
-        policy_block = workflow.split("resolve-ci-policy:", 1)[1].split("resolve-ci-image:", 1)[0]
-        assert "allow_self_hosted" not in policy_block
-        assert "EVENT_NAME: ${{ github.event_name }}" in policy_block
-        assert "SCHEDULE: ${{ github.event.schedule || '' }}" in policy_block
-        assert "PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}" in policy_block
-        assert "CHANGED_FILES_PATH: ${{ runner.temp }}/changed-files.z" in policy_block
-        assert "git diff --name-status -z -M HEAD^1 HEAD" in policy_block
-        assert "skipped_stages: ${{ steps.resolve.outputs.skipped_stages }}" in policy_block
-        assert "run: python -m tests.ci.ci_policy" in policy_block
-        assert "github.event.schedule || inputs.ref || github.run_id" in workflow
-
-    def test_stage_consumes_policy_and_preserves_manual_full_scope(self):
-        workflow = self._workflow()
-        stage = workflow.split("  stage-c-4-gpu-mi350:", 1)[1]
-        command = stage.split("execute_command:", 1)[1].split("secrets:", 1)[0]
-
-        assert "needs: [resolve-ci-policy, resolve-ci-image]" in stage
-        assert "allow_self_hosted" not in stage
-        assert (
-            "partition_id: ${{ fromJSON(needs.resolve-ci-policy.outputs.cadence == 'regular' && '[0,1,2,3]' || '[0,1,2,3,4,5]') }}"
-            in stage
-        )
-        assert "max-parallel:" not in stage
-        assert "--auto-partition-size ${{ strategy.job-total }}" in command
-        assert "checkout_ref:" not in stage
-        assert "--cadence ${{ needs.resolve-ci-policy.outputs.cadence }}" in command
-        assert "--labels ${{ needs.resolve-ci-policy.outputs.raw_labels }}" in command
-        assert "${{ github.event_name == 'workflow_dispatch' && '--match-all-labels' || '' }}" in command
-        assert workflow.count("AMD_WANDB_API_KEY: ${{ secrets.AMD_WANDB_API_KEY }}") == 4
-        assert "secrets.WANDB_API_KEY" not in workflow
-        assert "needs.resolve-ci-policy.result == 'success'" in stage
-        assert "needs.resolve-ci-image.result == 'success'" in stage
-        assert "resolve-ci-deps" not in workflow
-        assert "skip_dependency_install:" not in stage
-        assert (
-            "!contains(fromJSON(needs.resolve-ci-policy.outputs.skipped_stages || '[]'), 'stage-c-4-gpu-mi350')"
-            in stage
-        )
-        assert "--labels amd" not in command
-        assert "if: github.event_name == 'workflow_dispatch'" not in workflow
-
-        reusable = (Path(__file__).resolve().parents[3] / ".github" / "workflows" / "_run-ci-rocm.yml").read_text()
-        assert "checkout_ref:" not in reusable
-        assert "persist-credentials: false" in reusable
-        assert "allow-unsafe-pr-checkout" not in reusable
-        assert "MILES_HARDWARE_PLATFORM: rocm" in reusable
-
-    def test_megatron_override_installs_the_checked_out_ref_unpatched(self):
-        steps = (
-            Path(__file__).resolve().parents[3] / ".github" / "workflows" / "scripts" / "spur" / "container_steps.sh"
-        ).read_text()
-        override = steps.split("cd /root/Megatron-LM\n", 1)[1].split('cd "$GITHUB_WORKSPACE"', 1)[0]
-
-        checkout = override.index("git checkout -f FETCH_HEAD")
-        install = override.index("pip install -e . --no-deps --break-system-packages")
-
-        assert checkout < install
-        assert "amd_patch" not in override
-
-
 # --- CLI seam: local nightly alias and invalid-suite exit behavior -----------
+
+
+def test_sail_ci_has_no_rocm_dispatch():
+    workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
+    assert not (workflows / "pr-test-rocm.yml").exists()
+    assert not (workflows / "_run-ci-rocm.yml").exists()
+    rerun_jobs = yaml.safe_load((workflows / "run-ci-file.yml").read_text())["jobs"]
+    assert {job["uses"] for job in rerun_jobs.values() if "uses" in job} == {
+        "./.github/workflows/_run-ci.yml",
+        "./.github/workflows/_run-cpu-ci.yml",
+    }
 
 
 class TestRunSuiteCLI:

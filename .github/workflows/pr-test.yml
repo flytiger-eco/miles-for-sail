@@ -57,11 +57,8 @@ permissions:
 concurrency:
   # PR updates supersede their previous run; distinct cron schedules and
   # manual operations must not cancel one another on the default branch.
-  # The prefix is a literal, not github.workflow: in a called workflow that
-  # context resolves to the *caller's* name, which would collapse the CUDA
-  # and ROCm groups of one release-branch-cut run into the same group and
-  # let them cancel each other. inputs.ref (workflow_call only) groups
-  # release CI by branch, so a ② re-dispatch cancels the stale previous run.
+  # A called workflow inherits its caller's name. Use a stable prefix and
+  # inputs.ref to group release CI reruns for the same branch.
   group: pr-test-${{ github.event.number || github.event.schedule || inputs.ref || github.run_id }}
   cancel-in-progress: true
 
