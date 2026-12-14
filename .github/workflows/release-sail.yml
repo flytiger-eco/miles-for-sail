@@ -1,0 +1,104 @@
+name: Release M890 image
+
+on:
+  release:
+    types: [published]
+
+concurrency:
+  group: sail-release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: github.repository == 'flytiger-eco/miles-for-sail' && contains(github.event.release.tag_name, '+v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+      pinned_image: ${{ steps.publish.outputs.pinned_image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/resolve-dependency-refs
+        id: deps
+
+      - name: Free space for the training image
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build and registry tools
+        run: |
+          python -m pip install typer
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo
+          fi
+
+      - name: Log in to the SAIL base image registry
+        env:
+          REGISTRY_USER: ${{ secrets.BASE_REGISTRY_USERNAME }}
+        if: env.REGISTRY_USER != ''
+        uses: docker/login-action@v3
+        with:
+          registry: pkg.flytiger-eco.com
+          username: ${{ env.REGISTRY_USER }}
+          password: ${{ secrets.BASE_REGISTRY_PASSWORD }}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Publish and verify the tagged image
+        id: publish
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          SGLANG_REF: ${{ steps.deps.outputs.ci_sglang_pr }}
+          MEGATRON_REF: ${{ steps.deps.outputs.ci_megatron_pr }}
+          GH_TOKEN: ${{ github.token }}
+          BUILDX_GIT_LABELS: '1'
+        run: bash .github/scripts/release/publish_sail_image.sh
+
+  release-notes:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Record the verified image on the GitHub Release
+        uses: actions/github-script@v7
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+          PINNED_IMAGE: ${{ needs.image.outputs.pinned_image }}
+        with:
+          script: |
+            const release = { ...context.repo, release_id: context.payload.release.id }
+            const { data } = await github.rest.repos.getRelease(release)
+            const body = data.body || ''
+            const marker = '<!-- sail-m890-release-image -->'
+            const section = [
+              marker,
+              '### M890 training image',
+              '',
+              `Image tag: \`${process.env.IMAGE}\``,
+              '',
+              `Pull by digest: \`docker pull ${process.env.PINNED_IMAGE}\``,
+            ].join('\n')
+            if (body.includes(section)) return
+            if (body.includes(marker)) {
+              throw new Error('The release already records a different M890 image. Check the existing notes.')
+            }
+            await github.rest.repos.updateRelease({ ...release, body: body ? body + '\n\n' + section : section })
