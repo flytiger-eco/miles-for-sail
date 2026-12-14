@@ -67,7 +67,7 @@ def test_rocm_file_lookup_withholds_hosted_login_and_propagates_errors(tmp_path)
     workflow = yaml.safe_load((ROOT / ".github/workflows/run-ci-file.yml").read_text())
     steps = workflow["jobs"]["resolve-file-run"]["steps"]
     login = next(step for step in steps if step.get("name") == "Login to Docker Hub")
-    assert login["if"] == "inputs.hw != 'rocm' && inputs.ci_image_tag == ''"
+    assert login["if"] == "github.repository == 'radixark/miles' && inputs.hw != 'rocm' && inputs.ci_image_tag == ''"
     step = next(step for step in steps if step.get("id") == "image")
     binary = tmp_path / "python3"
     binary.write_text("#!/bin/sh\nexit 1\n")

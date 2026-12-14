@@ -1693,6 +1693,30 @@ def test_repository_writer_dispatches_a_file_run(permission):
     }
 
 
+def test_sail_file_command_dispatches_cpu_and_rejects_rocm(monkeypatch):
+    repository = "flytiger-eco/miles-for-sail"
+    repo_id = HANDLER.REPOSITORY_IDS[repository]
+    monkeypatch.setattr(HANDLER, "REPOSITORY", repository)
+    monkeypatch.setattr(HANDLER, "REPOSITORY_ID", repo_id)
+    path = "tests/fast/test_training_images.py"
+    api = FakeAPI(pull(head_repository_id=repo_id), permission="write")
+    HANDLER.process_event(event(body=f"/rerun-test {path}"), policy(), api)
+    assert api.dispatch_calls == [
+        ("run-ci-file.yml", "main", {"pull_number": "123", "head_sha": HEAD_SHA, "test_file": path})
+    ]
+
+    api = FakeAPI(pull(head_repository_id=repo_id), permission="write")
+    with pytest.raises(HANDLER.CommentCommandError, match="ROCm file runs are disabled"):
+        HANDLER.process_event(event(body=f"/rerun-test {path} --hw rocm"), policy(), api)
+    assert not api.calls
+
+    forged = event(body=f"/rerun-test {path}")
+    forged["repository"]["id"] = HANDLER.REPOSITORY_IDS["radixark/miles"]
+    with pytest.raises(HANDLER.CommentCommandError, match="event repository does not match"):
+        HANDLER.process_event(forged, policy(), api)
+    assert not api.calls
+
+
 def test_rocm_file_command_dispatches_the_requested_backend():
     api = FakeAPI(pull(), permission="write")
     HANDLER.process_event(event(body=f"{RUN_FILE_BODY} --hw rocm"), policy(), api)

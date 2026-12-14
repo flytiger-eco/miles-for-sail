@@ -1,0 +1,33 @@
+workflow	status	downstream_entry	up_events	down_events	product_or_effect	up_blob	down_blob
+_build-pr-ci-image.yml	同名有差异	_build-pr-ci-image.yml	workflow_call	workflow_call	按需构建或复用的 PR 镜像及 tag_available 等输出	ee55fb48726d657756f67753c7f917dca7e0faa3	0c29dc2f1d4efc9faeaa87b1e48b8533101521c9
+_run-ci-b200-batch.yml	上游独有	main 缺少此文件	workflow_call		按批执行的逐文件作业结果	6f274a242ac1d6c3654f4aaaa321d58d767f699d	
+_run-ci-b200.yml	上游独有	main 缺少此文件	workflow_call		按文件生成的 B200 资源矩阵和执行结果	3e2b5ba72b15700f9213cfae1ccffa61ad67dcb9	
+_run-ci-k8s.yml	上游独有	main 缺少此文件	workflow_call		Kubernetes 集群分片结果	c9f4e6f342035bf5bd92730225a5d94d79d967a5	
+_run-ci-rocm.yml	同名有差异	_run-ci-rocm.yml	workflow_call	workflow_call	AMD 测试分片结果	f6c0965cbe20b661c6429cc5b61b7ac74326238d	e66fd38f47c63d6d036262921fa1d5788f293f1f
+_run-ci.yml	同名有差异	_run-ci.yml	workflow_call	workflow_call	硬件测试结果、运行日志及相应周期的指标	6ce9cf1359ef896c22cd6f80166038e25f16551f	c8842b142073e4a2da79bdd3e7a58252e550cdb9
+_run-cpu-ci.yml	同名有差异	_run-cpu-ci.yml	workflow_call	workflow_call	CPU 测试日志与退出状态	7e3683d83c4f964d73debfdc4fd78432dc0d97f2	e5a38aaadf8e81eec68691b4f76f73cf3cdfd197
+approve-trusted-ci.yml	相同	approve-trusted-ci.yml	pull_request_target	pull_request_target	受信 fork CI 的批准状态	1931780441bcb22a50fbc4cb38ac1c00a8964697	1931780441bcb22a50fbc4cb38ac1c00a8964697
+bot-bump-miles-version.yml	相同	bot-bump-miles-version.yml	workflow_dispatch	workflow_dispatch	更新版本的提交或 PR	5def62f7402ca5357c0889cd5a9b852600e4ccc6	5def62f7402ca5357c0889cd5a9b852600e4ccc6
+bot-cherry-pick.yml	相同	bot-cherry-pick.yml	workflow_dispatch	workflow_dispatch	发布分支回移结果	3098404ffa8c3ee614910cf6a90dece64c0cdbd4	3098404ffa8c3ee614910cf6a90dece64c0cdbd4
+bot-slash-lint.yaml	相同	bot-slash-lint.yaml	issue_comment	issue_comment	评论触发的格式修复或反馈	ea2348761f6a7594ab1015eb3a6ef85532f0e79c	ea2348761f6a7594ab1015eb3a6ef85532f0e79c
+build-fork-ci-image.yml	同名有差异	build-fork-ci-image.yml	workflow_run	workflow_run	外部 PR 的镜像与构建反馈	54ad5e2f1f67c1206f9b0262d9341668b8488e99	f36eee655ae6be1e19983739f040da1071d4b6e1
+build-wheels.yml	上游独有	main 缺少此文件	schedule, workflow_dispatch		router、INT4、Transformer Engine、SGLang 的依赖 wheel	c331b7370f4e1805ca77e66eebd45f15d1482f68	
+cancel-merged-file-ci.yml	上游独有	main 缺少此文件	pull_request_target		已合入 PR 的单文件运行取消状态	f9c2f7475bd113ab16e5431ad3381b81b75b827f	
+ci-lark-notify.yml	同名有差异	ci-lark-notify.yml	workflow_dispatch, workflow_run	workflow_dispatch, workflow_run	失败重试、CI 摘要和 Lark 通知	396b1d61d4b1484627e5dab1702ac38864ad6f68	13ede84a9e3c03883aa8be9c82be3319deb425eb
+comment-ci-command.yml	同名有差异	comment-ci-command.yml	issue_comment	issue_comment	命令鉴权、标签、重跑派发和 PR 反馈	4f21614729912952f8101355ac9204daa0eccbea	98269dbe88bb9add2294d267f4dc605a60cf330a
+daily-upstream-main.yml	下游专有	daily-upstream-main.yml		push, workflow_dispatch	上游同步结果及可选的同步 PR		eed1af2955f7118d33af3d9d82260a60a9ea52ea
+docker-build.yml	同名有差异	docker-build.yml	push, schedule, workflow_dispatch	push, schedule, workflow_dispatch	开发镜像和关联标签	9c4ab5dad7f48219f1d2b143171e6757d2c37035	9e3153f9612cee0b958821f3f1baf19f0d16c6f3
+docker-pr-tag-cleanup.yml	同名有差异	docker-pr-tag-cleanup.yml	pull_request, pull_request_target	pull_request	已关闭 PR 的临时镜像标签清理结果	447e5e0f9355ddd98d6ba54a58d8a7dd51935014	0f2c90466553fbfd896c07ba98686ec00f3b1dd4
+neon-access.yml	相同	neon-access.yml	workflow_dispatch	workflow_dispatch	经授权的 Neon 数据查询或变更结果	c328315c9ab1f65fc84929d75ae3e4967a0b5fb5	c328315c9ab1f65fc84929d75ae3e4967a0b5fb5
+ppu-docker-build.yml	下游专有	ppu-docker-build.yml		pull_request, push	SAIL 配方构建结果，符合发布条件时产生 GHCR 标签		1d59de1c6908a8f483a7cf310b0ea9601781713c
+pr-test-rocm.yml	同名有差异	pr-test-rocm.yml	pull_request, workflow_call, workflow_dispatch	pull_request, schedule, workflow_call, workflow_dispatch	ROCm 测试计划、镜像与检查	9593c246e17c9e52cf9260e2ef593577f80ba8c9	dd66a7125fd6719ab1d7fc32fe23a939920c3bcb
+pr-test-tpu.yml	上游独有	main 缺少此文件	pull_request, schedule, workflow_dispatch		TPU launcher 矩阵与作业结果	296718185484ad8862ffde52165364cdfd661853	
+pr-test.yml	同名有差异	pr-test.yml	pull_request, schedule, workflow_call, workflow_dispatch	pull_request, schedule, workflow_call, workflow_dispatch	测试选择、镜像解析、CPU 与 CUDA 阶段检查	4d96351b2229967f59b63b790dc0b18d34be303d	25e4203c867aef5bafe8e85763a2de725d55615e
+pre-commit.yml	相同	pre-commit.yml	pull_request, push	pull_request, push	pre-commit hooks 检查结果	403902a772296647ffe556e42fa1ed83e261f98d	403902a772296647ffe556e42fa1ed83e261f98d
+release-branch-cut.yml	同名有差异	release-branch-cut.yml	workflow_dispatch	workflow_dispatch	发布分支、依赖锁和 release-ci 提交状态	c8af8402c833a4749d7703c6af88ce08a9cb102f	3a7812375125191e0ca4a3f66848ddea20423ea2
+release-docker.yml	同名有差异	release-docker.yml	push, workflow_dispatch	push, workflow_dispatch	正式版 Docker 镜像	574d4156b43fd89fc3e05fc2a61d9753b995842d	040f8e8d459a7a3877cc4deea318b2631a5757fd
+release-tag.yml	同名有差异	release-tag.yml	workflow_dispatch	workflow_dispatch	经 release-ci 验证的版本标签和发布派发	32473e1c1d1490bcbc00bd90ac15d60deddebb5f	2c6088fbfd99e2bd9b40f938fa43ea00c446d0a4
+release-wheel.yml	上游独有	main 缺少此文件	workflow_dispatch		正式 Miles wheel 与 sdist 的 release 附件	008f4ee2609a68d50fd6227a4e08ad3d1ccb02ed	
+run-ci-file.yml	同名有差异	run-ci-file.yml	workflow_dispatch	workflow_dispatch	单文件的执行日志和 PR 状态反馈	776b4a91dbc10c4198cf8258c2bdc48c4a8928b1	6bf18a4bc6a08399c716ec0fb971f584178f0684
+runner-utilization.yml	相同	runner-utilization.yml	pull_request, schedule, workflow_dispatch	pull_request, schedule, workflow_dispatch	runner 利用率报告	7d4d0470af6bb34932381f88b0884843231ee76f	7d4d0470af6bb34932381f88b0884843231ee76f
+wheel-smoke.yml	上游独有	main 缺少此文件	pull_request, push, workflow_call		安装验证和可复用的 miles-dist 产物	4ed19058748ac508d207a5015fd8efbcb8a28032	

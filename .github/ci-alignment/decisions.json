@@ -1,0 +1,778 @@
+{
+  "all": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [
+        "run-ci-all"
+      ],
+      "rocm_file_warnings": [],
+      "skipped_stages": [],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-all"
+      ],
+      "skipped_stages": [],
+      "write_baseline": false
+    }
+  ],
+  "changed-amd": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [
+        "run-ci-amd"
+      ],
+      "rocm_file_warnings": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-amd"
+      ],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "closed": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "CPU": "closed event stops at resolve-ci-policy",
+        "CUDA": "closed event stops at resolve-ci-policy",
+        "ROCM": "closed event stops at resolve-ci-policy"
+      },
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "CPU": "closed event stops at resolve-ci-policy",
+        "CUDA": "closed event stops at resolve-ci-policy",
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "docs": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "docs-unlabeled": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "domain": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "fork": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "fri": [
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 1,3,5",
+      "entry_gates": {
+        "ROCM": "no local ROCm entry for this event/caller"
+      },
+      "labels": [
+        "run-on-kubernetes"
+      ],
+      "skipped_stages": [],
+      "write_baseline": true
+    },
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 0-5",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [],
+      "write_baseline": true
+    }
+  ],
+  "image": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [
+        "run-ci-image"
+      ],
+      "skipped_stages": [],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-image"
+      ],
+      "skipped_stages": [],
+      "write_baseline": false
+    }
+  ],
+  "labeled": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "main-pr": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "mon": [
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 1,3,5",
+      "entry_gates": {
+        "ROCM": "no local ROCm entry for this event/caller"
+      },
+      "labels": [
+        "run-on-kubernetes"
+      ],
+      "skipped_stages": [],
+      "write_baseline": true
+    },
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 0-5",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [],
+      "write_baseline": true
+    }
+  ],
+  "no-diff": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "opened": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "release": [
+    {
+      "cadence": "release",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "no local ROCm entry for this event/caller"
+      },
+      "labels": [],
+      "skipped_stages": [],
+      "write_baseline": false
+    },
+    {
+      "cadence": "release",
+      "cron": "",
+      "entry_gates": {
+        "CPU": "github.repository == 'radixark/miles'",
+        "CUDA": "github.repository == 'radixark/miles'",
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [],
+      "write_baseline": false
+    }
+  ],
+  "rerun-cpu": [
+    {
+      "gate": "authorized comment, successful upstream dependencies assumed",
+      "handler_repository": "radixark/miles",
+      "parser": {
+        "cluster_backend": "auto",
+        "hw": "auto",
+        "test_file": "tests/ci/test/test_ci_policy.py"
+      },
+      "resolver": {
+        "container_image": "radixark/miles:dev",
+        "hw": "cpu",
+        "num_gpus": "0",
+        "runs_on": "",
+        "suite": "stage-a-cpu",
+        "timeout_seconds": "1800"
+      }
+    },
+    {
+      "gate": "comment handler points at radixark/miles",
+      "handler_repository": "radixark/miles",
+      "parser": {
+        "test_file": "tests/ci/test/test_ci_policy.py"
+      },
+      "resolver": {
+        "container_image": "radixark/miles:dev",
+        "hw": "cpu",
+        "num_gpus": "0",
+        "runs_on": "",
+        "suite": "stage-a-cpu",
+        "timeout_seconds": "1800"
+      }
+    }
+  ],
+  "rerun-ppu": [
+    {
+      "error": "comment must contain one exact /<label>, /rerun-test <test-file> [--hw rocm | --cluster-backend kubernetes | --cluster-backend ray], /clear-labels, or /rerun-failed-ci command",
+      "handler_repository": "radixark/miles"
+    },
+    {
+      "error": "comment must contain one exact /<label>, /rerun-test <test-file>, /clear-labels, or /rerun-failed-ci command",
+      "handler_repository": "radixark/miles"
+    }
+  ],
+  "rerun-rocm": [
+    {
+      "gate": "authorized comment, successful upstream dependencies assumed",
+      "handler_repository": "radixark/miles",
+      "parser": {
+        "cluster_backend": "auto",
+        "hw": "rocm",
+        "test_file": "tests/e2e/ckpt/test_fully_async_ckpt.py"
+      },
+      "resolver": {
+        "container_image": "rocm/sgl-dev:dev",
+        "execute_command": "python3 tests/ci/run_suite.py --hw rocm --suite stage-c-8-gpu-mi350 --test-file tests/e2e/ckpt/test_fully_async_ckpt.py --cadence release --timeout-per-file 1800",
+        "hw": "rocm",
+        "num_gpus": "8",
+        "runs_on": "[\"linux-miles-mi35x-spur\"]",
+        "suite": "stage-c-8-gpu-mi350",
+        "timeout_seconds": "1800"
+      }
+    },
+    {
+      "error": "comment must contain one exact /<label>, /rerun-test <test-file>, /clear-labels, or /rerun-failed-ci command",
+      "handler_repository": "radixark/miles"
+    }
+  ],
+  "sat": [
+    {
+      "cadence": "weekly",
+      "cron": "0 15 * * 6",
+      "entry_gates": {
+        "ROCM": "no local ROCm entry for this event/caller"
+      },
+      "labels": [
+        "run-on-ray"
+      ],
+      "skipped_stages": [],
+      "write_baseline": true
+    },
+    {
+      "cadence": "weekly",
+      "cron": "0 15 * * 6",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [],
+      "write_baseline": true
+    }
+  ],
+  "stacked": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "CPU": "non-default base without run-ci label",
+        "CUDA": "non-default base without run-ci label"
+      },
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "CPU": "non-default base without run-ci label",
+        "CUDA": "non-default base without run-ci label",
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "stacked-opt-in": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [
+        "run-ci-megatron"
+      ],
+      "skipped_stages": [
+        "stage-c-4-gpu-b200"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "sun": [
+    {
+      "cadence": "weekly",
+      "cron": "0 15 * * 0",
+      "entry_gates": {
+        "ROCM": "no local ROCm entry for this event/caller"
+      },
+      "labels": [
+        "run-on-kubernetes"
+      ],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100"
+      ],
+      "write_baseline": true
+    },
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 0-5",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [],
+      "write_baseline": true
+    }
+  ],
+  "thu": [
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 2,4",
+      "entry_gates": {
+        "ROCM": "no local ROCm entry for this event/caller"
+      },
+      "labels": [
+        "run-on-ray"
+      ],
+      "skipped_stages": [],
+      "write_baseline": true
+    },
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 0-5",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [],
+      "write_baseline": true
+    }
+  ],
+  "tue": [
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 2,4",
+      "entry_gates": {
+        "ROCM": "no local ROCm entry for this event/caller"
+      },
+      "labels": [
+        "run-on-ray"
+      ],
+      "skipped_stages": [],
+      "write_baseline": true
+    },
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 0-5",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [],
+      "write_baseline": true
+    }
+  ],
+  "unlabeled": [
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {},
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    },
+    {
+      "cadence": "regular",
+      "cron": "",
+      "entry_gates": {
+        "CPU": "pull_request.types does not subscribe to unlabeled",
+        "CUDA": "pull_request.types does not subscribe to unlabeled",
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [
+        "stage-b-2-gpu-h200",
+        "stage-c-2-gpu-h200",
+        "stage-c-2-gpu-mi350",
+        "stage-c-4-gpu-b200",
+        "stage-c-4-gpu-h200",
+        "stage-c-4-gpu-mi350",
+        "stage-c-8-gpu-b200",
+        "stage-c-8-gpu-h100",
+        "stage-c-8-gpu-h200",
+        "stage-c-8-gpu-mi350"
+      ],
+      "write_baseline": false
+    }
+  ],
+  "wed": [
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 1,3,5",
+      "entry_gates": {
+        "ROCM": "no local ROCm entry for this event/caller"
+      },
+      "labels": [
+        "run-on-kubernetes"
+      ],
+      "skipped_stages": [],
+      "write_baseline": true
+    },
+    {
+      "cadence": "nightly",
+      "cron": "0 15 * * 0-5",
+      "entry_gates": {
+        "ROCM": "pr-test-rocm.yml disabled_manually"
+      },
+      "labels": [],
+      "skipped_stages": [],
+      "write_baseline": true
+    }
+  ]
+}

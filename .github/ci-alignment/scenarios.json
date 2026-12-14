@@ -1,0 +1,307 @@
+[
+  {
+    "id": "main-pr",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "main",
+    "fork": false,
+    "labels": [],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "opened",
+    "event": "pull_request",
+    "action": "opened",
+    "base": "main",
+    "fork": false,
+    "labels": [],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "labeled",
+    "event": "pull_request",
+    "action": "labeled",
+    "base": "main",
+    "fork": false,
+    "labels": [
+      "run-ci-megatron"
+    ],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "unlabeled",
+    "event": "pull_request",
+    "action": "unlabeled",
+    "base": "main",
+    "fork": false,
+    "labels": [],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "closed",
+    "event": "pull_request",
+    "action": "closed",
+    "base": "main",
+    "fork": false,
+    "labels": [
+      "run-ci-megatron"
+    ],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "docs-unlabeled",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "main",
+    "fork": false,
+    "labels": [],
+    "changed": [
+      [
+        "M",
+        "docs/README.md"
+      ]
+    ]
+  },
+  {
+    "id": "domain",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "main",
+    "fork": false,
+    "labels": [
+      "run-ci-megatron"
+    ],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "image",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "main",
+    "fork": false,
+    "labels": [
+      "run-ci-image"
+    ],
+    "changed": [
+      [
+        "M",
+        "docker/Dockerfile"
+      ]
+    ]
+  },
+  {
+    "id": "all",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "main",
+    "fork": false,
+    "labels": [
+      "run-ci-all"
+    ],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "docs",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "main",
+    "fork": false,
+    "labels": [
+      "run-ci-megatron"
+    ],
+    "changed": [
+      [
+        "M",
+        "docs/README.md"
+      ]
+    ]
+  },
+  {
+    "id": "no-diff",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "main",
+    "fork": false,
+    "labels": [
+      "run-ci-megatron"
+    ],
+    "changed": null
+  },
+  {
+    "id": "fork",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "main",
+    "fork": true,
+    "labels": [
+      "run-ci-megatron"
+    ],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "stacked",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "release/example",
+    "fork": false,
+    "labels": [],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "stacked-opt-in",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "release/example",
+    "fork": false,
+    "labels": [
+      "run-ci-megatron"
+    ],
+    "changed": [
+      [
+        "M",
+        "miles/ray/placement_group.py"
+      ]
+    ]
+  },
+  {
+    "id": "changed-amd",
+    "event": "pull_request",
+    "action": "synchronize",
+    "base": "main",
+    "fork": false,
+    "labels": [
+      "run-ci-amd"
+    ],
+    "changed": [
+      [
+        "M",
+        "tests/e2e/ckpt/test_fully_async_ckpt.py"
+      ]
+    ]
+  },
+  {
+    "id": "mon",
+    "event": "schedule",
+    "base": "main",
+    "utc_weekday": 1,
+    "utc_time": "15:00"
+  },
+  {
+    "id": "tue",
+    "event": "schedule",
+    "base": "main",
+    "utc_weekday": 2,
+    "utc_time": "15:00"
+  },
+  {
+    "id": "wed",
+    "event": "schedule",
+    "base": "main",
+    "utc_weekday": 3,
+    "utc_time": "15:00"
+  },
+  {
+    "id": "thu",
+    "event": "schedule",
+    "base": "main",
+    "utc_weekday": 4,
+    "utc_time": "15:00"
+  },
+  {
+    "id": "fri",
+    "event": "schedule",
+    "base": "main",
+    "utc_weekday": 5,
+    "utc_time": "15:00"
+  },
+  {
+    "id": "sat",
+    "event": "schedule",
+    "base": "main",
+    "utc_weekday": 6,
+    "utc_time": "15:00"
+  },
+  {
+    "id": "sun",
+    "event": "schedule",
+    "base": "main",
+    "utc_weekday": 0,
+    "utc_time": "15:00"
+  },
+  {
+    "id": "release",
+    "event": "workflow_dispatch",
+    "base": "main",
+    "entry": "release-branch-cut.yml",
+    "cadence": "release"
+  },
+  {
+    "id": "rerun-cpu",
+    "event": "issue_comment",
+    "action": "created",
+    "base": "main",
+    "file": "tests/ci/test/test_ci_policy.py",
+    "command": "/rerun-test tests/ci/test/test_ci_policy.py"
+  },
+  {
+    "id": "rerun-rocm",
+    "event": "issue_comment",
+    "action": "created",
+    "base": "main",
+    "file": "tests/e2e/ckpt/test_fully_async_ckpt.py",
+    "command": "/rerun-test tests/e2e/ckpt/test_fully_async_ckpt.py --hw rocm"
+  },
+  {
+    "id": "rerun-ppu",
+    "event": "issue_comment",
+    "action": "created",
+    "base": "main",
+    "file": "tests/e2e/ckpt/test_fully_async_ckpt.py",
+    "command": "/rerun-test tests/e2e/ckpt/test_fully_async_ckpt.py --hw ppu"
+  }
+]

@@ -2,13 +2,15 @@
 """
 Post Miles CI health cards to a Lark group via an incoming webhook.
 
-Used by .github/workflows/ci-lark-notify.yml (scheduled PR Test results) and
-.github/workflows/docker-build.yml (failed automatic image builds). Needs GITHUB_TOKEN and
-LARK_WEBHOOK, or --dry-run to print the card JSON instead of posting.
+Used by .github/workflows/ci-lark-notify.yml (scheduled PR Test results),
+.github/workflows/docker-build.yml (failed automatic image builds), and
+.github/workflows/build-wheels.yml (failed wheel builds and publication). Needs
+GITHUB_TOKEN and LARK_WEBHOOK, or --dry-run to print the card JSON instead of posting.
 """
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -68,19 +70,24 @@ class GitHub:
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                     return json.loads(resp.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
-                body = e.read().decode("utf-8", errors="replace")
+                try:
+                    body = e.read()
+                except http.client.IncompleteRead as exc:
+                    body = exc.partial
+                body = body.decode("utf-8", errors="replace")
                 transient = e.code in (429, 502, 503, 504) or (e.code == 403 and "rate limit" in body.lower())
                 if not transient or attempt == retries - 1:
                     raise RuntimeError(f"GET {url} -> {e.code}: {body[:300]}") from e
-            except urllib.error.URLError as e:
+            except (urllib.error.URLError, http.client.IncompleteRead, TimeoutError, ConnectionError) as e:
                 if attempt == retries - 1:
                     raise RuntimeError(f"GET {url} failed: {e}") from e
             time.sleep(2**attempt)
         raise RuntimeError("unreachable")
 
-    def paginate(self, path: str, key: str, params: dict | None = None, max_pages: int = 30) -> list:
+    def paginate(self, path: str, key: str, params: dict | None = None, max_pages: int = 100) -> list:
         params = dict(params or {})
-        params.setdefault("per_page", 100)
+        # Large jobs pages intermittently return truncated bodies or 502s on reruns.
+        params.setdefault("per_page", 30)
         items: list = []
         for page in range(1, max_pages + 1):
             params["page"] = page
@@ -479,8 +486,9 @@ def render_ci_status(
     ]
 
     sections = []
-    # None: first attempt, nothing to compare against
     if diff is None:
+        if attempt > 1:
+            sections.append(grey("Previous attempt unavailable. Flaky jobs could not be identified."))
         if failed:
             sections.append(
                 f"**Failed jobs ({len(failed)})**\n"
@@ -521,7 +529,23 @@ def cmd_ci_status(args: argparse.Namespace, gh: GitHub) -> None:
     if run.get("status") != "completed":
         print(f"run {args.run_id} status={run.get('status')} is not completed; skipping")
         return
-    jobs = gh.run_jobs(run["id"])
+    try:
+        jobs = gh.run_jobs(run["id"])
+    except RuntimeError:
+        conclusion = run.get("conclusion") or "unknown"
+        color = "grey"
+        if conclusion in FAILED_CONCLUSIONS:
+            color = "red"
+        elif conclusion == "success":
+            color = "green"
+        card = build_card(
+            f"{ci_display_name(run)}: {conclusion.upper()}",
+            color,
+            [md("Job details unavailable.")],
+            [("View run on GitHub", run["html_url"])],
+        )
+        post_card(card, args.webhook, args.dry_run)
+        raise
     attempt = run.get("run_attempt", 1)
     failed = failed_job_names(jobs)
     # failed nightly jobs get one automatic rerun; the card follows that attempt, so failed means failed twice
@@ -542,7 +566,10 @@ def cmd_ci_status(args: argparse.Namespace, gh: GitHub) -> None:
             return
     prev_failed = None
     if attempt > 1:
-        prev_failed = failed_job_names(gh.run_attempt_jobs(run["id"], attempt - 1))
+        try:
+            prev_failed = failed_job_names(gh.run_attempt_jobs(run["id"], attempt - 1))
+        except RuntimeError as exc:
+            print(f"Previous attempt unavailable: {exc}", file=sys.stderr)
     current_failed = list(failed.values())
     if prev_failed is not None:
         diff = diff_attempts(failed, prev_failed)
@@ -568,7 +595,7 @@ def cmd_ci_status(args: argparse.Namespace, gh: GitHub) -> None:
 
 
 # --------------------------------------------------------------------------
-# docker-build-failure
+# build failures
 # --------------------------------------------------------------------------
 
 
@@ -576,7 +603,7 @@ def failed_steps(job: dict) -> list[str]:
     return [step["name"] for step in job.get("steps") or [] if step.get("conclusion") in FAILED_CONCLUSIONS]
 
 
-def render_docker_build_failure(run: dict, failed: list) -> dict:
+def render_build_failure(run: dict, failed: list) -> dict:
     repo_url = run["html_url"].split("/actions/")[0]
     sha = run["head_sha"]
     subject = ((run.get("head_commit") or {}).get("message") or "").splitlines()
@@ -597,14 +624,14 @@ def render_docker_build_failure(run: dict, failed: list) -> dict:
     return build_card(f"{run['name']}: FAILED", "red", elements, [("View run on GitHub", run["html_url"])])
 
 
-def cmd_docker_build_failure(args: argparse.Namespace, gh: GitHub) -> None:
+def cmd_build_failure(args: argparse.Namespace, gh: GitHub) -> None:
     # Runs as a job of the build's own workflow run, so the run is still in progress.
     run = gh.run(args.run_id)
     failed = [job for job in gh.run_jobs(run["id"]) if job.get("conclusion") in FAILED_CONCLUSIONS]
     if not failed:
         print(f"run {args.run_id} has no failed job; skipping")
         return
-    post_card(render_docker_build_failure(run, failed), args.webhook, args.dry_run)
+    post_card(render_build_failure(run, failed), args.webhook, args.dry_run)
 
 
 # --------------------------------------------------------------------------
@@ -627,6 +654,9 @@ def main() -> int:
     p = sub.add_parser("docker-build-failure", help="report a failed automatic Docker image build")
     p.add_argument("--run-id", type=int, required=True)
 
+    p = sub.add_parser("wheels-build-failure", help="report a failed wheel build or publication")
+    p.add_argument("--run-id", type=int, required=True)
+
     args = parser.parse_args()
     if not args.token:
         print("GITHUB_TOKEN (or --token) is required", file=sys.stderr)
@@ -636,7 +666,11 @@ def main() -> int:
         return 2
 
     gh = GitHub(args.token, args.repo)
-    commands = {"ci-status": cmd_ci_status, "docker-build-failure": cmd_docker_build_failure}
+    commands = {
+        "ci-status": cmd_ci_status,
+        "docker-build-failure": cmd_build_failure,
+        "wheels-build-failure": cmd_build_failure,
+    }
     commands[args.command](args, gh)
     return 0
 
