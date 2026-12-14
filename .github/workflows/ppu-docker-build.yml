@@ -4,17 +4,49 @@ name: Build M890 Image
 on:
   pull_request:
     branches: [main]
-    paths: ['docker/**']
   push:
     branches: [main]
-    paths: ['docker/**']
-
-concurrency:
-  group: m890-docker-build-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.inputs.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check Docker changes and SAIL image inputs
+        id: inputs
+        shell: bash
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base=$PUSH_BEFORE
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            # The checkout is the test merge commit. Its first parent is the PR base.
+            base=HEAD^1
+          fi
+          build=true
+          if git rev-parse --verify --quiet "${base}^{commit}" >/dev/null && git diff --quiet "$base" HEAD -- docker/; then
+            before=$(python3 docker/image_inputs.py --variant sail --rev "$base")
+            after=$(python3 docker/image_inputs.py --variant sail --rev HEAD)
+            if [[ $before == "$after" ]]; then
+              build=false
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    concurrency:
+      group: m890-docker-build-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:

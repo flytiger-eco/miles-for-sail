@@ -1,10 +1,11 @@
 # doc-dev: docs/developer/ci/02-docker-build.md
 # Miles-for-SAIL image (build context: repository root). Build via
 # docker/build.py:
-#       python docker/build.py --variant sail --image-tag dev --push   # radixark/miles:dev-sail (amd64)
+#       python docker/build.py --variant sail --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
 #
 # Built on the upstream sglang-miles checkout with one SAIL dual-GEMM guard
 # patch, on the SAIL platform base image and its matching platform packages.
+# This torch 2.13 image supports Megatron training. TorchTitan requires torch >=2.14.
 
 ARG SAIL_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.1-2.13.0-ubuntu24.04-cuda13.0-py312-20261103
 FROM ${SAIL_BASE_IMAGE}
@@ -20,8 +21,6 @@ ARG SGLANG_COMMIT=""
 ARG MEGATRON_REPO=radixark/Megatron-LM
 ARG MEGATRON_BRANCH=miles-main
 ARG MEGATRON_COMMIT=""
-ARG TORCHTITAN_REPO=pytorch/torchtitan
-ARG TORCHTITAN_COMMIT=45e33cd413b64cb37a7840cfd3c9765d3c639ae1
 ARG SAIL_PIP_INDEX=https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
 # Match the miles-ext-kernels submodule pinned by the Miles release lock.
 ARG MILES_EXT_KERNELS_COMMIT=34da9a8da93b5fe9c7b67d25582bbaf6ddb3653a
@@ -173,21 +172,10 @@ RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
 RUN pip install --no-deps --no-build-isolation \
     git+https://github.com/radixark/Megatron-Bridge.git@a0c6d6e09b0bd4d208c2d936608319d5ab456d87
 
-# TorchTitan is installed for parity with upstream, but the torchtitan backend
-# requires torch>=2.14 (miles/backends/torchtitan_utils/arguments.py) while the
-# SAIL base image ships torch 2.13.0. The validated training backend on this
-# image is Megatron; TorchTitan is not runnable here until a compatible SAIL
-# torch is available.
+# Megatron's Muon optimizer uses Emerging Optimizers.
 RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
     pip install --index-url "$SAIL_PIP_INDEX" --constraint /tmp/sail-runtime-constraints.txt \
         git+https://github.com/NVIDIA-NeMo/Emerging-Optimizers.git@v0.3.0
-RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
-    git clone "https://github.com/${TORCHTITAN_REPO}.git" /root/torchtitan && \
-    git -C /root/torchtitan checkout --detach "${TORCHTITAN_COMMIT}" && \
-    pip install --index-url https://pypi.org/simple --no-deps -e /root/torchtitan && \
-    pip install --index-url "$SAIL_PIP_INDEX" --constraint /tmp/sail-runtime-constraints.txt \
-        'spmd_types==0.3.1' 'torch_remat==0.2.2' 'torch_checkpointing==0.1.1' 'grain==0.2.18' && \
-    pip install --no-deps --index-url https://pypi.org/simple 'attn-gym==0.0.17'
 
 # The index re-published these sdists (and the modelopt wheel below) after
 # the release was cut; version strings are unchanged and the digests were

@@ -58,6 +58,7 @@ INPUT_GLOBS_BY_HARDWARE = {
     ),
     "sail": (
         "docker/Dockerfile.sail",
+        "docker/Dockerfile.sail.dockerignore",
         "docker/sail_patch/*",
         "docker/patch/fla_kda_hoist_next_power_of_2.patch",
         "miles/kernels/quant/int4_fake/*",
