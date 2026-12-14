@@ -12,7 +12,7 @@ GPU CI runs inside `radixark/miles`. This doc maps which Dockerfiles exist, the 
 | `docker/Dockerfile`      | `radixark/miles` (CUDA)  | `docker-build.yml`, `release-docker.yml` |
 | `docker/Dockerfile.rubin` | Vera Rubin (aarch64/SM107) | `docker-build.yml` (`rubin` manual variant) |
 | `docker/Dockerfile.tpu` | TPU v7x through torch_tpu (x86_64) | `docker-build.yml` (`tpu` variant, rolling `dev-tpu`) |
-| `docker/Dockerfile.sail` | SAIL platform (Zhenwu M890, x86_64) | [M890 image CI](#m890-image-ci) builds on PRs targeting `main` and publishes to GHCR on pushes to `main`. |
+| `docker/Dockerfile.sail` | SAIL platform (Zhenwu M890, x86_64) | [M890 image CI](#m890-image-ci) builds on PRs targeting `main` and pushes to `main`. |
 | `docker/Dockerfile.rocm` | AMD ROCm (MI35x, MI30x) | `docker-build.yml` (`rocm*-mi35x`, `rocm10-mi30x` variants) |
 | `docker/Dockerfile.cu12` | Deprecated CUDA 12.9 (x86_64), unmaintained | Manual builds only |
 
@@ -78,7 +78,7 @@ The `tpu` variant builds from sglang-torchtpu's release image (`SGLANG_TPU_IMAGE
 
 `ppu-docker-build.yml` checks every PR targeting `main` and every push to `main`. It builds on a GitHub-hosted x86 runner when any file under `docker/` changes or the [SAIL input hash](#repository-input-mapping) changes. The latter covers registered inputs outside `docker/`, including the root requirements, INT4 kernel sources and verifiers requirements.
 
-PRs build the image without publishing it. A qualifying push to `main` publishes `dev-sail` and `dev-sail-<YYYYMMDDHHMM>` to `ghcr.io/<owner>/<repo>` (lowercase). This workflow only publishes these two tags. Tag promotion, pruning and PR-tag cleanup belong to other workflows.
+Same-repository PR builds publish `pr-<number>-sail` to `ghcr.io/<owner>/<repo>` (lowercase). Each successful rebuild updates that PR's tag. Fork PRs and PR runs triggered by Dependabot only build the image. A qualifying push to `main` publishes `dev-sail` and `dev-sail-<YYYYMMDDHHMM>`.
 
 The M890 image supports Megatron training with the base image's SAIL torch 2.13. TorchTitan requires torch 2.14 or newer. To build locally from the repository root, run:
 
