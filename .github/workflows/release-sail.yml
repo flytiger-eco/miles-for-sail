@@ -1,4 +1,4 @@
-name: Release M890 image
+name: Release Zhenwu-M890 image
 
 on:
   release:
@@ -91,7 +91,7 @@ jobs:
             const marker = '<!-- sail-m890-release-image -->'
             const section = [
               marker,
-              '### M890 training image',
+              '### Zhenwu-M890 training image',
               '',
               `Image tag: \`${process.env.IMAGE}\``,
               '',
@@ -99,6 +99,6 @@ jobs:
             ].join('\n')
             if (body.includes(section)) return
             if (body.includes(marker)) {
-              throw new Error('The release already records a different M890 image. Check the existing notes.')
+              throw new Error('The release already records a different Zhenwu-M890 image. Check the existing notes.')
             }
             await github.rest.repos.updateRelease({ ...release, body: body ? body + '\n\n' + section : section })

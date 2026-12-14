@@ -138,8 +138,8 @@ A published file is never replaced, since installs pin its hash, so a retry only
 gh workflow run release-wheel.yml --ref "v${EXACT_VERSION}"
 ```
 
-## M890 releases in miles-for-sail
+## Zhenwu-M890 releases in miles-for-sail
 
 Publish a GitHub Release in `flytiger-eco/miles-for-sail` using the tag `X.Y.Z+vA.B.C` on a commit containing the SAIL workflow and Dockerfile. For example, `0.1.2+v0.1.0` maps to the GHCR image tag `0.1.2-v0.1.0-sail`. Publishing the Release triggers `release-sail.yml`, including when publishing a prerelease.
 
-The workflow checks out the tagged commit and builds the M890 image with the SGLang and Megatron-LM revisions in its `release-lock.json`. For a tag without a lockfile it resolves the CI dependency branches to commit SHAs at build time. The workflow verifies the candidate image's source revision, digest and `linux/amd64` platform before assigning the version tag. It adds the image tag and digest-pinned pull command to the Release notes. To retry, rerun the release workflow from Actions. A retry reuses a verified version tag for the same commit.
+The workflow checks out the tagged commit and builds the Zhenwu-M890 image with the SGLang and Megatron-LM revisions in its `release-lock.json`. For a tag without a lockfile it resolves the CI dependency branches to commit SHAs at build time. The workflow verifies the candidate image's source revision, digest and `linux/amd64` platform before assigning the version tag. It adds the image tag and digest-pinned pull command to the Release notes. To retry, rerun the release workflow from Actions. A retry reuses a verified version tag for the same commit.
