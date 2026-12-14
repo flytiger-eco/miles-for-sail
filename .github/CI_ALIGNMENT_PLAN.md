@@ -33,6 +33,7 @@
   - 上下游命令解析、镜像标签、执行参数和门禁的四个测试文件在本地合计通过 551 项。下游专用用例验证 CPU 请求派发一次、ROCm 请求零派发，错误仓库 ID 在派发前被拒绝。[修复提交](https://github.com/flytiger-eco/miles-for-sail/commit/a4654a17cc1e45e9698f84e72f6c37bf3cb289f5)
 - [ ] 逐文件核对普通无标签 PR 的 Stage A。基线为上游 1,157 个、下游 1,140 个，先列出差异的 17 个路径，再核对引入测试所需的产品代码或 CI 工具。
   - 17 个上游独有文件中已移植 13 个及其产品或 CI 工具依赖。其余 4 个为 `test_torchtitan_allgather_token_dispatcher.py`、`test_torchtitan_tpu_fp8.py`、`test_tpu_sync.py` 和 `test_tpu_shared_slice.py`。按当前 SAIL torch 和硬件范围暂缓，托管整轮验收后再勾选。
+  - 托管 CPU 已发现 SGLang 1.0 移除了旧 DP 参数、图像处理器开关和 `qwen25` 解析器。上游仍按源码 ref 安装 SGLang，迁移修复落在 Miles 调用、测试和启动参数。下游按相同接口更新，并保留 SAIL 的镜像配方。[上游迁移](https://github.com/radixark/miles/commit/777715600f9251e52bcfeec2afe1f0f923786a7c) · [验收日志](https://github.com/flytiger-eco/miles-for-sail/actions/runs/49256889682)
 - [x] 逐标签核对 Stage B 的 91 条 CPU 注册。分别用单个领域标签、多个领域标签和无匹配标签生成预期文件集，检查同一文件在标签交集处只执行一次。
   - 使用相同输入重放 468 组标签，逐文件对比均一致。全量分片分别选中 22、23、23、23 个文件，估时分别为 1570、1570、1560、1560 秒。四片交集为空。
 - [ ] 核对 `pr-test.yml` 对 Stage A/B 的分片与依赖。按上游每阶段 4 个分片检查并集覆盖全部选中文件、分片之间无重复、Stage A 失败后依赖作业按策略处理。
