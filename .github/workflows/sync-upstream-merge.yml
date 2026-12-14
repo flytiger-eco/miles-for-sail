@@ -1,0 +1,63 @@
+name: Sync upstream merge
+
+# 人工 approve 同步 PR 后，以 App 身份合并。
+# 注意：pull_request_review 触发要求本文件已存在于默认分支。
+on:
+  pull_request_review:
+    types: [submitted]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Approved sync PR number to merge (re-run after checks finish)
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: sync-merge-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.review.state == 'approved' &&
+       startsWith(github.event.pull_request.head.ref, 'upstream-sync/'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@v2
+        id: tok
+        with:
+          app-id: ${{ secrets.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+
+      - name: Merge approved sync PR as the App
+        env:
+          GH_TOKEN: ${{ steps.tok.outputs.token }}
+          PR: ${{ github.event.pull_request.number || inputs.pr_number }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          APP_SLUG: ${{ vars.APP_SLUG }}
+        run: |
+          set -euo pipefail
+          HEAD_REF=$(gh pr view "$PR" -R "$REPO" --json headRefName -q .headRefName)
+          BASE_REF=$(gh pr view "$PR" -R "$REPO" --json baseRefName -q .baseRefName)
+          AUTHOR=$(gh pr view "$PR" -R "$REPO" --json author -q .author.login)
+          STATE=$(gh pr view "$PR" -R "$REPO" --json state -q .state)
+          REVIEW=$(gh pr view "$PR" -R "$REPO" --json reviewDecision -q .reviewDecision)
+          # 只合并本机制开出的同步 PR，避免误合别人的
+          case "$HEAD_REF" in upstream-sync/*) ;; *) echo "::error::not a sync PR branch"; exit 1;; esac
+          [ "$BASE_REF" = "$DEFAULT_BRANCH" ] || { echo "::error::unexpected base $BASE_REF"; exit 1; }
+          [ "$AUTHOR" = "${APP_SLUG}[bot]" ] || { echo "::error::unexpected author $AUTHOR"; exit 1; }
+          [ "$STATE" = "OPEN" ] || { echo "::error::PR is $STATE"; exit 1; }
+          [ "$REVIEW" = "APPROVED" ] || { echo "::error::reviewDecision=$REVIEW, human approval required"; exit 1; }
+          # mergeability 是异步计算的，短暂重试
+          for _ in 1 2 3 4 5 6; do
+            MS=$(gh pr view "$PR" -R "$REPO" --json mergeStateStatus -q .mergeStateStatus)
+            [ "$MS" != "UNKNOWN" ] && break
+            sleep 10
+          done
+          # 不用 --admin：common ruleset（安全扫描、人工评审、issue link）必须真实满足；
+          # license/cla 仅当本 App 在 CLA ruleset 的 bypass 列表中时才会被放行。
+          # 若 approve 时 CI 尚未跑完导致合并失败，CI 绿后用 workflow_dispatch 重跑。
+          gh pr merge "$PR" -R "$REPO" --merge --delete-branch

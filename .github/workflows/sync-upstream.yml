@@ -1,0 +1,85 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Upstream tag / branch / sha to sync
+        required: true
+        default: main
+
+permissions: {}          # 不用 GITHUB_TOKEN，全部走 App token
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@v2
+        id: tok
+        with:
+          app-id: ${{ secrets.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.tok.outputs.token }}
+          fetch-depth: 0
+
+      - name: Merge upstream, preserving original authors
+        id: sync
+        env:
+          UPSTREAM: ${{ vars.UPSTREAM_REPO }}
+          REF: ${{ inputs.upstream_ref || 'main' }}
+          APP_SLUG: ${{ vars.APP_SLUG }}
+          APP_ID: ${{ secrets.SYNC_APP_ID }}
+        run: |
+          set -euo pipefail
+          git config user.name  "${APP_SLUG}[bot]"
+          git config user.email "${APP_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM}.git"
+          git fetch upstream "$REF"
+          BEFORE=$(git rev-parse HEAD)
+          BRANCH="upstream-sync/${GITHUB_RUN_ID}"
+          git switch -c "$BRANCH"
+          # merge 保留上游每个 commit 的原作者；冲突就放弃，不自动解
+          if ! git merge --no-ff --no-edit FETCH_HEAD; then
+            git merge --abort
+            echo "::error::upstream merge conflict, manual sync required"
+            exit 1
+          fi
+          if [ "$(git rev-parse HEAD)" = "$BEFORE" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "already up to date"
+            exit 0
+          fi
+          git push origin "$BRANCH"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+
+      # 只开 PR，不合并。人工 approve 后由 sync-upstream-merge.yml 合并。
+      - name: Open issue and PR as the App
+        id: pr
+        if: steps.sync.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ steps.tok.outputs.token }}
+          UPSTREAM: ${{ vars.UPSTREAM_REPO }}
+          BRANCH: ${{ steps.sync.outputs.branch }}
+          BASE: ${{ github.ref_name }}
+          REF: ${{ inputs.upstream_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          ISSUE_URL=$(gh issue create \
+            --title "chore: sync upstream ${REF}" \
+            --body "Automated upstream sync. Upstream commits retain their original authors.")
+          PR_URL=$(gh pr create --base "$BASE" --head "$BRANCH" \
+            --title "chore: sync upstream ${REF}" \
+            --body "Automated upstream sync of \`${UPSTREAM}@${REF}\`. Fixes #${ISSUE_URL##*/}")
+          echo "number=${PR_URL##*/}" >> "$GITHUB_OUTPUT"
+          echo "url=$PR_URL" >> "$GITHUB_OUTPUT"
+          echo "Sync PR: ${PR_URL}" >> "$GITHUB_STEP_SUMMARY"
