@@ -58,6 +58,8 @@ def make_args(**overrides: Any) -> Namespace:
         wandb_always_use_train_step=False,
         disable_rollout_trim_samples=False,
         balance_data=False,
+        sample_without_loss_has_no_gradient=False,
+        zero_advantage_has_no_gradient=False,
         delay_split_train_data_by_dp=False,
         # object store
         object_store_backend="ray",
@@ -123,6 +125,7 @@ def make_args(**overrides: Any) -> Namespace:
         use_session_server=False,
         use_rollout_routing_replay=False,
         multimodal_token_space_processing=False,
+        use_rollout_routing_replay_forcing=False,
         sglang_enable_prefill_weight_versions=False,
         session_server_ip=None,
         session_server_external_host=None,

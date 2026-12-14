@@ -82,9 +82,21 @@ _MEGATRON_PARALLEL_SIZES: dict[str, int] = {
 }
 
 
+# Megatron's defaults for the router arguments miles_validate_args reads, for parsers without Megatron's own.
+_MEGATRON_ROUTER_DEFAULTS: dict[str, float | bool | None] = {
+    "moe_aux_loss_coeff": 0.0,
+    "moe_z_loss_coeff": None,
+    "moe_router_enable_expert_bias": False,
+    "moe_router_bias_update_rate": 1e-3,
+    "dsa_indexer_loss_coeff": None,
+}
+
+
 def _set_megatron_parallel_sizes(args: argparse.Namespace) -> None:
     for name, size in _MEGATRON_PARALLEL_SIZES.items():
         setattr(args, name, size)
+    for name, value in _MEGATRON_ROUTER_DEFAULTS.items():
+        vars(args).setdefault(name, value)
 
 
 def _megatron_and_miles_parser() -> argparse.ArgumentParser:
@@ -2240,6 +2252,56 @@ def test_stream_optimizer_state_page_cache_mb_reaches_only_the_adam_store(extra,
         miles_validate_args(args)
 
 
+class TestScoreUntrainedSamplesValidation:
+    def _validate(self, extra):
+        args = get_megatron_arg_parser().parse_args(
+            ["--score-untrained-samples", "--num-rollout", "1"] + extra + REQUIRED_ARGS
+        )
+        _set_megatron_parallel_sizes(args)
+        miles_validate_args(args)
+        return args
+
+    def test_one_pipeline_stage_is_accepted(self):
+        assert self._validate(DYNAMIC_BATCH_ARGS).score_untrained_samples
+
+    @pytest.mark.parametrize(
+        "extra, match",
+        [
+            ([], "without --use-dynamic-batch-size"),
+            (DYNAMIC_BATCH_ARGS + ["--use-rollout-logprobs"], "forward-only pass is skipped"),
+            (DYNAMIC_BATCH_ARGS + ["--skip-actor-forward-only"], "incompatible with: .*--score-untrained-samples"),
+        ],
+    )
+    def test_a_run_where_the_flag_does_nothing_is_rejected(self, extra, match):
+        with pytest.raises(AssertionError, match=match):
+            self._validate(extra)
+
+    def test_pipeline_parallelism_is_rejected(self):
+        """Only the last stage holds the log-probs the forward-only micro-batches are scored against."""
+        args = get_megatron_arg_parser().parse_args(
+            ["--score-untrained-samples", "--num-rollout", "1"] + REQUIRED_ARGS
+        )
+        _set_megatron_parallel_sizes(args)
+        args.pipeline_model_parallel_size = 2
+
+        with pytest.raises(AssertionError, match="unsupported with pipeline parallelism"):
+            miles_validate_args(args)
+
+
+class TestRowsWithoutGradientValidation:
+    def test_the_checker_that_ci_test_turns_on_keeps_every_row_under_the_delayed_split(self):
+        """The delayed split may not drop rows the checker owns, and --ci-test turns the checker on by default."""
+        args = get_megatron_arg_parser().parse_args(
+            ["--ci-test", "--delay-split-train-data-by-dp", "--num-rollout", "1"] + DYNAMIC_BATCH_ARGS + REQUIRED_ARGS
+        )
+        _set_megatron_parallel_sizes(args)
+
+        miles_validate_args(args)
+
+        assert args.enable_sample_ownership_checker
+        assert not args.sample_without_loss_has_no_gradient
+
+
 class TestMtpTrainingValidation:
     """--mtp-num-layers describes the model; only --enable-mtp-training builds and trains the MTP layers."""
 
@@ -2450,39 +2512,61 @@ class TestSessionServerPauseGenerationMode:
         with pytest.raises(AssertionError, match="does not support --partial-rollout"):
             miles_validate_args(args)
 
-    @pytest.mark.parametrize(
-        ("extra", "expect_warning"),
-        [
-            (
-                ["--use-session-server", "--use-rollout-routing-replay", "--pause-generation-mode", "retract"],
-                True,
-            ),
-            (["--use-session-server", "--pause-generation-mode", "retract"], False),
-            (["--use-rollout-routing-replay", "--pause-generation-mode", "retract"], False),
-            (
-                [
-                    "--use-session-server",
-                    "--use-rollout-routing-replay",
-                    "--colocate",
-                    "--pause-generation-mode",
-                    "abort",
-                ],
-                False,
-            ),
-            (
-                ["--use-session-server", "--use-rollout-routing-replay", "--pause-generation-mode", "in_place"],
-                False,
-            ),
-        ],
-    )
-    def test_retract_r3_warning(self, caplog, extra, expect_warning):
-        args = self._parse(extra)
+    @pytest.mark.parametrize("version", ["v1", "v2"])
+    @pytest.mark.parametrize("mode", ["abort", "in_place", "retract"])
+    def test_r3_warns_only_retract_about_retracted_turns(self, caplog, version, mode):
+        args = self._parse(
+            ["--use-session-server", version, "--use-rollout-routing-replay", "--pause-generation-mode", mode]
+        )
 
         with caplog.at_level(logging.WARNING, logger="miles.utils.arguments"):
             miles_validate_args(args)
 
-        warned = any("R3 payloads can become very large" in record.message for record in caplog.records)
-        assert warned is expect_warning
+        warned = any("a turn retracted while decoding" in record.message for record in caplog.records)
+        assert warned is (mode == "retract")
+        assert not any("R3 payloads can become very large" in record.message for record in caplog.records)
+
+    def test_r3_retract_warning_is_silent_with_forcing(self, caplog):
+        args = self._parse(
+            [
+                "--use-session-server",
+                "--use-rollout-routing-replay",
+                "--use-rollout-routing-replay-forcing",
+                "--pause-generation-mode",
+                "retract",
+            ]
+        )
+
+        with caplog.at_level(logging.WARNING, logger="miles.utils.arguments"):
+            miles_validate_args(args)
+
+        assert not any("a turn retracted while decoding" in record.message for record in caplog.records)
+
+
+class TestRoutingReplayForcingValidation:
+    _R3_V1 = ["--use-rollout-routing-replay", "--use-session-server"]
+
+    def _validate(self, extra):
+        argv = ["--use-rollout-routing-replay-forcing", *extra, "--num-rollout", "1", *REQUIRED_ARGS]
+        miles_validate_args(get_megatron_arg_parser().parse_args(argv))
+
+    @pytest.mark.parametrize("policy", [[], ["--sglang-router-policy", "consistent_hashing"]])
+    def test_a_v1_session_layout_that_pins_sessions_passes(self, policy):
+        self._validate([*self._R3_V1, *policy])
+
+    @pytest.mark.parametrize(
+        ("extra", "reason"),
+        [
+            (["--use-session-server"], "and --use-session-server v1"),
+            (["--use-rollout-routing-replay"], "and --use-session-server v1"),
+            ([*_R3_V1, "v2"], "and --use-session-server v1"),
+            ([*_R3_V1, "--router", "miles"], "pins a session to one engine"),
+            ([*_R3_V1, "--sglang-router-policy", "round_robin"], "pins a session to one engine"),
+        ],
+    )
+    def test_a_layout_forcing_cannot_serve_is_refused(self, extra, reason):
+        with pytest.raises(ValueError, match=reason):
+            self._validate(extra)
 
 
 class TestSnapshotEvalValidation:
@@ -2662,6 +2746,32 @@ class TestAllowTruncatedContinuationResolution:
         miles_validate_args(args)
 
         assert args.allow_truncated_continuation is False
+
+
+class TestSessionFitMaxSeqLenValidation:
+    def _parse(self, extra):
+        parser = get_megatron_arg_parser()
+        return parser.parse_args(extra + ["--num-rollout", "1"] + REQUIRED_ARGS)
+
+    def test_it_is_accepted_with_session_server_v2_and_a_limit(self):
+        args = self._parse(["--use-session-server", "v2", "--max-seq-len", "4096", "--session-fit-max-seq-len"])
+
+        miles_validate_args(args)
+
+        assert args.session_fit_max_seq_len is True
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            ["--max-seq-len", "4096"],
+            ["--use-session-server", "--max-seq-len", "4096"],
+            ["--use-session-server", "v2"],
+        ],
+    )
+    def test_it_requires_session_server_v2_and_a_limit(self, extra):
+        args = self._parse([*extra, "--session-fit-max-seq-len"])
+        with pytest.raises(ValueError, match="requires --use-session-server v2 and --max-seq-len"):
+            miles_validate_args(args)
 
 
 class TestAllowStopTokenReplaceResolution:
@@ -3601,6 +3711,7 @@ def _make_skip_actor_forward_only_args(**overrides) -> SimpleNamespace:
         num_steps_per_rollout=None,
         rollout_batch_size=8,
         save_debug_train_data=None,
+        score_untrained_samples=False,
         train_backend="megatron",
         true_on_policy_mode=False,
         use_dynamic_global_batch_size=False,

@@ -219,6 +219,8 @@ jobs:
   # Stage A: CPU-only fast tests (runs whenever resolve-ci-policy runs)
   # Uses the CPU-only reusable workflow on GitHub-hosted ubuntu-latest, so
   # fast tests do not occupy GPU-fleet runner slots.
+  # SAIL keeps portable CPU tests. TorchTitan all-gather needs a newer SAIL torch;
+  # TPU FP8, TPU weight sync and TPU slice tests await a supported platform.
   stage-a-cpu:
     needs: [resolve-ci-policy]
     strategy:

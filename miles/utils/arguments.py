@@ -1100,6 +1100,14 @@ def _resolve_allow_truncated_continuation(args: argparse.Namespace) -> bool:
     return allowed
 
 
+def _validate_session_fit_max_seq_len(args: argparse.Namespace) -> None:
+    if not args.session_fit_max_seq_len:
+        return
+    # A dataset's max_seq_len may only lower --max-seq-len, so the run-wide limit is the one required.
+    if args.use_session_server != "v2" or args.max_seq_len is None:
+        raise ValueError("--session-fit-max-seq-len requires --use-session-server v2 and --max-seq-len")
+
+
 def _check_stop_token_replace_streaming_session(args: argparse.Namespace, *, sglang: SglangConfig) -> None:
     if args.allow_stop_token_replace and sglang.common_value("enable_streaming_session"):
         raise ValueError(
@@ -1179,6 +1187,21 @@ def _check_multimodal_token_space_processing_args(args, *, sglang: SglangConfig)
         )
     # Actor engine groups that disagree on a processor setting fail here, not after the first rollout.
     RolloutEngineProcessorArgs.from_sglang_config(sglang, hf_checkpoint=args.hf_checkpoint)
+
+
+def _validate_rollout_routing_replay_forcing(args) -> None:
+    """The Miles side of routing replay forcing; SGLang refuses at startup the engine settings it cannot honor."""
+    if not args.use_rollout_routing_replay_forcing:
+        return
+    if not args.use_rollout_routing_replay or args.use_session_server not in (True, "v1"):
+        raise ValueError(
+            "--use-rollout-routing-replay-forcing requires --use-rollout-routing-replay and --use-session-server v1"
+        )
+    if args.router == RouterKind.MILES or args.sglang_router_policy not in (None, "manual", "consistent_hashing"):
+        raise ValueError(
+            "--use-rollout-routing-replay-forcing needs a router policy that pins a session to one engine "
+            "(manual or consistent_hashing, with --router sglang)"
+        )
 
 
 def miles_validate_args(args):
@@ -1279,12 +1302,16 @@ def miles_validate_args(args):
                 f"--use-session-server v2 does not support {', '.join(unsupported)}; v2 returns list[Sample]"
             )
 
-    if args.use_session_server and args.use_rollout_routing_replay and args.pause_generation_mode == "retract":
+    if (
+        args.use_session_server
+        and args.use_rollout_routing_replay
+        and args.pause_generation_mode == "retract"
+        and not args.use_rollout_routing_replay_forcing
+    ):
         logger.warning(
-            "--use-session-server with --use-rollout-routing-replay and "
-            "--pause-generation-mode=retract returns full R3 data on every turn; "
-            "R3 payloads can become very large. TODO: Retract-mode weight updates R3 "
-            "have known issues in SGLang and need to be fixed."
+            "--use-session-server with --use-rollout-routing-replay and --pause-generation-mode=retract: "
+            "earlier turns keep the routes they were decoded with, but a turn retracted while decoding "
+            "re-prefills with recomputed routes, so R3 replays those for the tokens it decoded before the retract."
         )
 
     if not 0.0 < args.rollout_top_p <= 1.0:
@@ -1337,6 +1364,7 @@ def miles_validate_args(args):
 
     args.allow_stop_token_replace = _resolve_allow_stop_token_replace(args)
     args.allow_truncated_continuation = _resolve_allow_truncated_continuation(args)
+    _validate_session_fit_max_seq_len(args)
 
     if args.debug_disable_optimizer:
         args.no_load_optim = True
@@ -1561,6 +1589,30 @@ def miles_validate_args(args):
         )
 
     args.use_critic = args.advantage_estimator == "ppo"
+    if args.score_untrained_samples:
+        assert args.train_backend == "megatron" and not args.indep_dp, (
+            "--score-untrained-samples needs the micro-batch schedule computed on the rollout side, which only "
+            "the megatron backend without --indep-dp consumes"
+        )
+        assert all(trainer.pipeline_model_parallel_size == 1 for trainer in _trainer_args(args)), (
+            "--score-untrained-samples is unsupported with pipeline parallelism: only the last stage holds the "
+            "log-probs its metrics read, and the forward-only micro-batches are not grouped per virtual stage"
+        )
+        assert (
+            args.use_dynamic_batch_size
+        ), "--score-untrained-samples does nothing without --use-dynamic-batch-size, which alone leaves rows out"
+        # --skip-actor-forward-only, requested or resolved, is refused in _compute_skip_actor_forward_only_blockers
+        assert not args.use_rollout_logprobs or args.get_mismatch_metrics, (
+            "--score-untrained-samples does nothing for the actor under --use-rollout-logprobs without "
+            "--get-mismatch-metrics: the actor's forward-only pass is skipped"
+        )
+        assert (
+            args.advantage_estimator != "ppo"
+        ), "--score-untrained-samples is unsupported with a critic: its values cover only the trained samples"
+        assert not args.use_rollout_routing_replay and not args.use_rollout_indexer_replay, (
+            "--score-untrained-samples is untested with routing or indexer replay: the replayed decisions are "
+            "attached per training micro-batch"
+        )
     if args.use_critic:
         assert not args.indep_dp, (
             "Shared Actor/Critic PPO hands the critic outputs to a single trainer cell as external data; "
@@ -1851,9 +1903,10 @@ def miles_validate_args(args):
             "adapter into the model params without refreshing the streamed main params"
         )
         assert not args.optimizer_cpu_offload, "--stream-optimizer-state-to-disk excludes --optimizer-cpu-offload"
-        assert (
-            _muon_disk_state or not args.offload_optimizer_states
-        ), "--stream-optimizer-state-to-disk excludes --offload-optimizer-states"
+        assert _muon_disk_state or not (
+            args.offload_optimizer_states
+            or (args.chunked_optimizer_state_offload and args.optimizer_state_offload_fraction > 0.0)
+        ), "--stream-optimizer-state-to-disk excludes --chunked-optimizer-state-offload / --offload-optimizer-states"
         assert (
             not args.use_precision_aware_optimizer
         ), "--stream-optimizer-state-to-disk requires mcore to hold the fp32 main params"
@@ -1879,6 +1932,12 @@ def miles_validate_args(args):
             "--stream-optimizer-state-page-cache-mb caps the Megatron Adam bucket store; it needs "
             "--stream-optimizer-state-to-disk and is not supported on other backends"
         )
+
+    if args.enable_witness and args.train_backend == "megatron":
+        assert not (
+            (args.chunked_optimizer_state_offload or args.offload_optimizer_states)
+            and args.optimizer_state_offload_fraction > 0.0
+        ), "--enable-witness does not support --chunked-optimizer-state-offload (offloaded optimizer state lives on CPU)"
 
     if args.async_max_concurrent_samples is not None:
         assert args.async_max_concurrent_samples >= args.n_samples_per_prompt, (
@@ -2006,6 +2065,7 @@ def miles_validate_args(args):
 
     if args.use_rollout_routing_replay:
         args.use_routing_replay = True
+    _validate_rollout_routing_replay_forcing(args)
 
     args.rollout_external = _compute_rollout_external(args)
     args.custom_inference_engine_provider_path = _compute_custom_inference_engine_provider_path(args)
@@ -2043,6 +2103,11 @@ def miles_validate_args(args):
 
     _resolve_event_logging(args)
     _resolve_sample_ownership_check(args)
+    # after the ownership checker is resolved, which they read; the rollout side splits every trainer's data with
+    # these, so they must hold under each trainer's overrides
+    trainer_args = _trainer_args(args)
+    args.sample_without_loss_has_no_gradient = all(map(_sample_without_loss_has_no_gradient, trainer_args))
+    args.zero_advantage_has_no_gradient = all(map(_zero_advantage_has_no_gradient, trainer_args))
 
     if args.use_rollout_indexer_replay:
         args.use_indexer_replay = True
@@ -2124,6 +2189,8 @@ def validate_skip_actor_forward_only(args) -> None:
                 "sinkhorn" in args.moe_router_load_balancing_type,
             ),
             ("--use-rollout-entropy", args.use_rollout_entropy),
+            # only the forward-only pass scores the rows left out of training
+            ("--score-untrained-samples", args.score_untrained_samples),
             ("--true-on-policy-mode", args.true_on_policy_mode),
             ("--log-correct-samples", args.log_correct_samples),
             (
@@ -2416,3 +2483,64 @@ def _resolve_data_source_path(args: argparse.Namespace) -> None:
     if args.partial_rollout and args.data_source_path == _DEFAULT_DATA_SOURCE_PATH:
         args.data_source_path = "miles.rollout.data_source.LegacyRolloutDataSourceWithBuffer"
         logger.info("Partial rollout uses the legacy buffered data source by default")
+
+
+def _trainer_args(args) -> list[argparse.Namespace]:
+    if args.train_backend != "megatron" or args.megatron_config is None:
+        return [args]
+    return [
+        argparse.Namespace(**{**vars(args), **trainer.overrides})
+        for trainer in resolve_megatron_config(args, base_args={}).trainers
+    ]
+
+
+def _sample_without_loss_has_no_gradient(args) -> bool:
+    """Whether a sample whose loss is identically zero contributes exactly nothing to the update, so the trainer
+    can leave it out. Each condition below names something outside the loss that the sample's forward feeds, or
+    a count that leaving it out would change."""
+    if (
+        # the MTP heads train on every forwarded token, whatever its advantage or loss mask
+        args.enable_mtp_training
+        # a custom model or loss may add such terms
+        or args.custom_model_provider_path is not None
+        or args.loss_type == "custom_loss"
+        # the per-token loss is normalized by the tokens the trainer sees, and a fully masked sample counts as one
+        or args.calculate_per_token_loss
+        # witness ids and sample ownership are allocated for every row before the delayed split
+        or (args.delay_split_train_data_by_dp and (args.enable_witness or args.enable_sample_ownership_checker))
+    ):
+        return False
+    if args.train_backend != "megatron":
+        return True
+    aux_loss_coeffs = (
+        args.moe_aux_loss_coeff if isinstance(args.moe_aux_loss_coeff, list) else [args.moe_aux_loss_coeff]
+    )
+    # the router's auxiliary losses, its expert-bias update and the DSA indexer's KL loss count every
+    # forwarded token
+    return (
+        all(coeff == 0 for coeff in aux_loss_coeffs)
+        and not args.moe_z_loss_coeff
+        and not (args.moe_router_enable_expert_bias and args.moe_router_bias_update_rate != 0)
+        and not args.dsa_indexer_loss_coeff
+    )
+
+
+def _zero_advantage_has_no_gradient(args) -> bool:
+    """Whether a sample whose advantage is exactly zero contributes exactly nothing to the gradient, so the trainer
+    can leave it out. That holds only while the advantage is the per-sample reward itself and multiplies every
+    term of the loss; each condition below names a term or a rescaling that would break it."""
+    return (
+        _sample_without_loss_has_no_gradient(args)
+        and args.loss_type == "policy_loss"
+        # the advantage of every token is the sample's normalized reward
+        and args.advantage_estimator in ("grpo", "gspo")
+        and args.kl_coef == 0
+        and not args.use_opd
+        and not args.normalize_advantages
+        # loss terms that do not carry the advantage
+        and args.entropy_coef == 0
+        and not args.use_kl_loss
+        # user functions may add such terms
+        and args.custom_tis_function_path is None
+        and args.custom_pg_loss_reducer_function_path is None
+    )

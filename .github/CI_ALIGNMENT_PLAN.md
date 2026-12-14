@@ -29,8 +29,10 @@
   - 36 个配置契约用例在本地通过。依赖 wheel 的正式发布保留上游仓库条件。
 - [x] 处理 `test_cancel_merged_file_ci.py` 暴露的 `cancel_merged_file_ci.py` 缺失，验证能识别目标 PR 的单文件运行，并覆盖其他 PR、已结束运行和重复取消。
   - 18 个取消、幂等和隔离场景在本地通过。
-- [ ] 核对 `test_comment_ci_command.py` 中的 `/rerun-test … --hw rocm`。保留上游语法的解析测试，单独验证下游对未启用硬件的反馈以及实际派发次数为零。
+- [x] 核对 `test_comment_ci_command.py` 中的 `/rerun-test … --hw rocm`。保留上游语法的解析测试，单独验证下游对未启用硬件的反馈以及实际派发次数为零。
+  - 上下游命令解析、镜像标签、执行参数和门禁的四个测试文件在本地合计通过 551 项。下游专用用例验证 CPU 请求派发一次、ROCm 请求零派发，错误仓库 ID 在派发前被拒绝。[修复提交](https://github.com/flytiger-eco/miles-for-sail/commit/a4654a17cc1e45e9698f84e72f6c37bf3cb289f5)
 - [ ] 逐文件核对普通无标签 PR 的 Stage A。基线为上游 1,157 个、下游 1,140 个，先列出差异的 17 个路径，再核对引入测试所需的产品代码或 CI 工具。
+  - 17 个上游独有文件中已移植 13 个及其产品或 CI 工具依赖。其余 4 个为 `test_torchtitan_allgather_token_dispatcher.py`、`test_torchtitan_tpu_fp8.py`、`test_tpu_sync.py` 和 `test_tpu_shared_slice.py`。按当前 SAIL torch 和硬件范围暂缓，托管整轮验收后再勾选。
 - [x] 逐标签核对 Stage B 的 91 条 CPU 注册。分别用单个领域标签、多个领域标签和无匹配标签生成预期文件集，检查同一文件在标签交集处只执行一次。
   - 使用相同输入重放 468 组标签，逐文件对比均一致。全量分片分别选中 22、23、23、23 个文件，估时分别为 1570、1570、1560、1560 秒。四片交集为空。
 - [ ] 核对 `pr-test.yml` 对 Stage A/B 的分片与依赖。按上游每阶段 4 个分片检查并集覆盖全部选中文件、分片之间无重复、Stage A 失败后依赖作业按策略处理。
