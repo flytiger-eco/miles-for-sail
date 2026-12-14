@@ -1,0 +1,28 @@
+# Local credentials and checkout metadata
+**/.git
+**/.env
+**/.env.*
+!**/.env.example
+**/.netrc
+**/.pypirc
+**/.aws
+**/.ssh
+
+# Development environments and caches
+**/.venv
+**/env
+**/venv
+**/.cache
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/*.egg-info
+
+# Local training artifacts
+**/*.log
+**/logs
+**/outputs
+**/checkpoints
+**/wandb
