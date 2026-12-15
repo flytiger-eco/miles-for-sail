@@ -277,6 +277,16 @@ def workflow_run(
         "/rerun-test tests/e2e/test_a.py --hw cuda",
         "/rerun-test tests/e2e/test_a.py --hw rocm extra",
         "/rerun-test tests/e2e/test_a.py\n--hw rocm",
+        "/rerun-test tests/e2e/test_a.py --cluster-backend k8s",
+        "/rerun-test tests/e2e/test_a.py --cluster-backend Ray",
+        "/rerun-test tests/e2e/test_a.py --cluster-backend auto",
+        "/rerun-test tests/e2e/test_a.py --cluster-backend",
+        "/rerun-test tests/e2e/test_a.py --backend ray",
+        "/rerun-test tests/e2e/test_a.py --cluster-backend ray extra",
+        "/rerun-test tests/e2e/test_a.py --cluster-backend ray --cluster-backend ray",
+        "/rerun-test tests/e2e/test_a.py --hw rocm --cluster-backend ray",
+        "/rerun-test tests/e2e/test_a.py --cluster-backend ray --hw rocm",
+        "/rerun-test tests/e2e/test_a.py\n--cluster-backend ray",
         "/rerun-test tests/e2e/test_a.py\n/run-ci-short",
         "please /rerun-test tests/e2e/test_a.py",
         "/rerun-test tests/unit/test_a.py",
@@ -338,6 +348,26 @@ def test_rocm_file_command_uses_the_shared_request_type(body):
 
     assert type(request) is HANDLER.RunTestFile
     assert request == HANDLER.RunTestFile(RUN_FILE_PATH, "rocm")
+
+
+@pytest.mark.parametrize("backend", ["kubernetes", "ray"])
+def test_cluster_backend_file_command_uses_the_shared_request_type(backend):
+    request = HANDLER.parse_command(f" \n{RUN_FILE_BODY}  --cluster-backend  {backend}\t")
+
+    assert type(request) is HANDLER.RunTestFile
+    assert request == HANDLER.RunTestFile(RUN_FILE_PATH, "auto", backend)
+
+
+def test_cluster_backend_grammar_names_every_ci_backend():
+    from tests.ci.hardware import CLUSTER_BACKENDS
+
+    assert f"--cluster-backend +({'|'.join(CLUSTER_BACKENDS)})" in HANDLER.RUN_FILE_COMMAND_PATTERN.pattern
+    accepted = {
+        backend
+        for backend in (*CLUSTER_BACKENDS, "auto", "k8s")
+        if HANDLER.RUN_FILE_COMMAND_PATTERN.fullmatch(f"{RUN_FILE_BODY} --cluster-backend {backend}")
+    }
+    assert accepted == set(CLUSTER_BACKENDS)
 
 
 @pytest.mark.parametrize("body", ["", "ordinary review comment", "/Clear-labels", "/unknown-command"])
@@ -588,10 +618,12 @@ def test_checked_in_policy_exposes_exact_labels_and_access_groups():
     assert labels == {f"run-ci-{key}" for key in KNOWN_LABELS} | {
         "bypass-fastfail",
         "run-ci-image",
-        # Scope and dispatch labels: consumed by ci_policy, not KNOWN_LABELS.
+        # Scope, dispatch and cluster-backend labels: consumed by ci_policy, not KNOWN_LABELS.
         "run-ci-blackwell-only",
         "run-on-hopper",
         "run-on-blackwell",
+        "run-on-kubernetes",
+        "run-on-ray",
     }
     assert loaded["groups"]["add_label_access"] == {
         "repository_permissions": WRITE_PERMISSIONS,
@@ -701,6 +733,7 @@ def test_add_label_access_user_id_preflight_does_not_require_repository_permissi
     [
         (RUN_FILE_BODY, HANDLER.RunTestFile),
         (f"{RUN_FILE_BODY} --hw rocm", HANDLER.RunTestFile),
+        (f"{RUN_FILE_BODY} --cluster-backend ray", HANDLER.RunTestFile),
         ("/rerun-failed-ci", HANDLER.RerunFailedCI),
     ],
 )
@@ -1693,6 +1726,41 @@ def test_repository_writer_dispatches_a_file_run(permission):
     }
 
 
+def test_sail_file_command_dispatches_cpu_and_rejects_rocm(monkeypatch):
+    repository = "flytiger-eco/miles-for-sail"
+    repo_id = HANDLER.REPOSITORY_IDS[repository]
+    monkeypatch.setattr(HANDLER, "REPOSITORY", repository)
+    monkeypatch.setattr(HANDLER, "REPOSITORY_ID", repo_id)
+    path = "tests/fast/test_training_images.py"
+    api = FakeAPI(pull(head_repository_id=repo_id), permission="write")
+    HANDLER.process_event(event(body=f"/rerun-test {path}"), policy(), api)
+    assert api.dispatch_calls == [
+        ("run-ci-file.yml", "main", {"pull_number": "123", "head_sha": HEAD_SHA, "test_file": path})
+    ]
+
+    api = FakeAPI(pull(head_repository_id=repo_id), permission="write")
+    with pytest.raises(HANDLER.CommentCommandError, match="ROCm file runs are disabled"):
+        HANDLER.process_event(event(body=f"/rerun-test {path} --hw rocm"), policy(), api)
+    assert not api.calls
+
+    forged = event(body=f"/rerun-test {path}")
+    forged["repository"]["id"] = HANDLER.REPOSITORY_IDS["radixark/miles"]
+    with pytest.raises(HANDLER.CommentCommandError, match="event repository does not match"):
+        HANDLER.process_event(forged, policy(), api)
+    assert not api.calls
+
+
+@pytest.mark.parametrize("command", ["/run-ci-image", "/clear-labels", "/rerun-failed-ci"])
+def test_sail_rejects_other_commands_before_authorization(monkeypatch, command):
+    repository = "flytiger-eco/miles-for-sail"
+    monkeypatch.setattr(HANDLER, "REPOSITORY", repository)
+    monkeypatch.setattr(HANDLER, "REPOSITORY_ID", HANDLER.REPOSITORY_IDS[repository])
+    api = FakeAPI(pull(), permission="write")
+    with pytest.raises(HANDLER.CommentCommandError, match="Only /rerun-test is enabled"):
+        HANDLER.process_event(event(body=command), policy(), api)
+    assert not api.calls
+
+
 def test_rocm_file_command_dispatches_the_requested_backend():
     api = FakeAPI(pull(), permission="write")
     HANDLER.process_event(event(body=f"{RUN_FILE_BODY} --hw rocm"), policy(), api)
@@ -1702,6 +1770,28 @@ def test_rocm_file_command_dispatches_the_requested_backend():
             "run-ci-file.yml",
             "main",
             {"pull_number": "123", "head_sha": HEAD_SHA, "test_file": RUN_FILE_PATH, "hw": "rocm"},
+        )
+    ]
+
+
+@pytest.mark.parametrize("backend", ["kubernetes", "ray"])
+def test_cluster_backend_file_command_dispatches_the_requested_backend(backend):
+    target = pull()
+    target["body"] = "ci-image-tag: pr-42"
+    api = FakeAPI(target, permission="write")
+    HANDLER.process_event(event(body=f"{RUN_FILE_BODY} --cluster-backend {backend}"), policy(), api)
+
+    assert api.dispatch_calls == [
+        (
+            "run-ci-file.yml",
+            "main",
+            {
+                "pull_number": "123",
+                "head_sha": HEAD_SHA,
+                "test_file": RUN_FILE_PATH,
+                "cluster_backend": backend,
+                "ci_image_tag": "pr-42",
+            },
         )
     ]
 
@@ -2374,6 +2464,23 @@ def test_report_consumes_rocm_result(monkeypatch, rocm_result, decision):
     result = HANDLER.report_file_run(api, status, EXISTING_COMMENT_ID)
     assert result["decision"] == decision
     assert "stage-c-2-gpu-mi350" in api.update_calls[0][1]
+
+
+def test_sail_gpu_file_run_explains_skipped_execution_and_fails_the_workflow(monkeypatch, capsys):
+    monkeypatch.setattr(HANDLER, "REPOSITORY", "flytiger-eco/miles-for-sail")
+    api = FakeAPI(pull())
+    monkeypatch.setattr(HANDLER, "GitHubAPI", lambda _token: api)
+    monkeypatch.setattr(HANDLER, "_utc_now", lambda: REPORT_NOW)
+    monkeypatch.setenv("CI_COMMAND_API_TOKEN", "status-token")
+    for key, value in file_run_env("report", FILE_RUN_HW="cuda", FILE_RUN_CUDA_RESULT="skipped").items():
+        monkeypatch.setenv(key, value)
+
+    assert HANDLER.main() == 1
+    comment_id, body = api.update_calls[0]
+    assert comment_id == EXISTING_COMMENT_ID
+    assert "**unsupported**" in body
+    assert "Zhenwu-M890" in body and "No test ran" in body
+    assert "::error::GPU single-file reruns" in capsys.readouterr().out
 
 
 def test_report_explains_rocm_timeout_rejection(monkeypatch):

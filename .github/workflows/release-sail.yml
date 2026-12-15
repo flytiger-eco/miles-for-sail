@@ -1,0 +1,82 @@
+# doc-dev: docs/developer/ci/04-release.md
+name: Promote Zhenwu-M890 dev image
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: 'Source GHCR tag, dev-sail or dev-sail-YYYYMMDDHHMM (UTC)'
+        required: true
+        type: string
+      prerelease_version:
+        description: 'SAIL prerelease version, e.g. 0.1.2+v0.1.0-rc.1'
+        required: true
+        type: string
+
+concurrency:
+  group: sail-prerelease-${{ inputs.prerelease_version }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Tag the selected image by digest
+        shell: bash
+        env:
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          VERSION: ${{ inputs.prerelease_version }}
+        run: |
+          if ! [[ $SOURCE_TAG =~ ^dev-sail(-[0-9]{12})?$ ]]; then
+            echo "::error::Expected dev-sail or dev-sail-YYYYMMDDHHMM"
+            exit 1
+          fi
+          series='[0-9]+\.[0-9]+\.[0-9]+'
+          tag="${VERSION/+/-}-sail"
+          if ! [[ $VERSION =~ ^${series}\+v${series}-(pre|alpha|beta|rc)\.[0-9]+$ && ${#tag} -le 128 ]]; then
+            echo "::error::Expected a version such as 0.1.2+v0.1.0-rc.1 that fits a Docker tag"
+            exit 1
+          fi
+
+          repo="ghcr.io/$(tr '[:upper:]' '[:lower:]' <<< "$GITHUB_REPOSITORY")"
+          target="$repo:$tag"
+          image_digest() {
+            # --raw returns the exact manifest bytes, including the full index for a multi-platform image.
+            docker buildx imagetools inspect "$1" --raw | sha256sum | awk '{print "sha256:" $1}'
+          }
+          digest=$(image_digest "$repo:$SOURCE_TAG")
+          if ! [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Could not resolve the source manifest digest"
+            exit 1
+          fi
+
+          if existing=$(image_digest "$target" 2>"$RUNNER_TEMP/inspect.err"); then
+            if [[ $existing != "$digest" ]]; then
+              echo "::error::$target already points to $existing. Choose a new prerelease version."
+              exit 1
+            fi
+          elif grep -Fq "$target: not found" "$RUNNER_TEMP/inspect.err" || grep -Eiq 'manifest unknown|name unknown' "$RUNNER_TEMP/inspect.err"; then
+            docker buildx imagetools create --prefer-index=false --tag "$target" "$repo@$digest"
+          else
+            cat "$RUNNER_TEMP/inspect.err" >&2
+            exit 1
+          fi
+
+          published=$(image_digest "$target")
+          if [[ $published != "$digest" ]]; then
+            echo "::error::Expected $digest on $target, found $published"
+            exit 1
+          fi
+          printf 'Promoted `%s` to `%s`.\n\n`docker pull %s@%s`\n' \
+            "$SOURCE_TAG" "$target" "$repo" "$digest" >> "$GITHUB_STEP_SUMMARY"

@@ -54,7 +54,7 @@ Add `-f commit_sha=FULL_MAIN_SHA` to cut from a specific commit already on `main
 
 Release CUDA CI uses the CUDA 13 image and the locked `sglang_commit` and `megatron_commit`.
 
-While this run is active, do not push or cherry-pick anything onto the release branch. The workflow runs full-scope CUDA and CPU jobs with `cadence=release`, then records a `release-ci` commit status. [Stage](/developer/ci/00-stage) and [Labels](/developer/ci/01-label) own the cadence details. ROCm runs independently and is not part of the release gate.
+While this run is active, do not push or cherry-pick anything onto the release branch. The workflow runs full-scope CUDA and CPU jobs with `cadence=release`, then records a `release-ci` commit status. [Labels](/developer/ci/01-label#cadence-eligibility) owns the cadence details, and [CUDA and CPU](/developer/ci/platforms/cuda#cadence-coverage) documents the release gate. ROCm runs independently and is not part of the release gate.
 
 After the run is green, resolve the branch tip and copy the first column as `RELEASE_SHA`:
 
@@ -137,3 +137,14 @@ A published file is never replaced, since installs pin its hash, so a retry only
 ```bash
 gh workflow run release-wheel.yml --ref "v${EXACT_VERSION}"
 ```
+
+## Zhenwu-M890 prerelease images in miles-for-sail
+
+In the Actions tab of `flytiger-eco/miles-for-sail`, select **Promote Zhenwu-M890 dev image**, choose **Run workflow** on `main`, and enter the source GHCR tag and prerelease version. Use `dev-sail-YYYYMMDDHHMM` (UTC) to select a particular build, or `dev-sail` to select the rolling tag at execution time. The version takes the form `X.Y.Z+vA.B.C-rc.N` and also accepts `pre.N`, `alpha.N` and `beta.N` suffixes.
+
+```bash
+gh workflow run release-sail.yml --repo flytiger-eco/miles-for-sail --ref main \
+  -f source_tag=dev-sail-202612140656 -f prerelease_version=0.1.2+v0.1.0-rc.1
+```
+
+This example creates the GHCR tag `ghcr.io/flytiger-eco/miles-for-sail:0.1.2-v0.1.0-rc.1-sail`. The workflow copies the selected manifest by digest and verifies that the version tag resolves to the same digest. A retry accepts an existing tag only if its digest matches. The Actions summary includes the digest-pinned pull command. This operation publishes only a container tag.
