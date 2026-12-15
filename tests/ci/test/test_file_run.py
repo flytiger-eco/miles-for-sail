@@ -598,6 +598,7 @@ def test_target_workflow_keeps_orchestration_trusted_and_checks_out_exact_head()
     assert "cancel-in-progress: false" in rocm_job
     assert "queue: max" in rocm_job
     assert "inputs.hw == 'rocm' && '-rocm' || ''" in workflow
+    assert "FILE_RUN_HW: ${{ needs.resolve-file-run.outputs.hw }}" in report_job
     assert "FILE_RUN_ROCM_TIMEOUT: ${{ needs.resolve-file-run.outputs.rocm_timeout }}" in report_job
     assert "withhold_runner_secrets: ${{ needs.resolve-file-run.outputs.head_is_fork == 'true' }}" in rocm_job
     assert "num_gpus: ${{ fromJSON(needs.resolve-file-run.outputs.num_gpus) }}" in rocm_job
