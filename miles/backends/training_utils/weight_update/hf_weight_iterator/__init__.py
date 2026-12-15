@@ -26,13 +26,14 @@ class WeightUpdatePlacement:
     """
 
     gather_pp: bool
-    # Always gathered today; explicit so a future protocol can relax them.
+    # Always gathered today unless a protocol explicitly relaxes them.
     gather_tp: bool = True
     gather_ep: bool = True
+    gather_fsdp: bool = True
 
     @property
     def is_full_gather(self) -> bool:
-        return self.gather_pp and self.gather_tp and self.gather_ep
+        return self.gather_pp and self.gather_tp and self.gather_ep and self.gather_fsdp
 
 
 def resolve_placement(required: WeightUpdatePlacement, forced: WeightUpdatePlacement | None) -> WeightUpdatePlacement:
@@ -44,6 +45,7 @@ def resolve_placement(required: WeightUpdatePlacement, forced: WeightUpdatePlace
         gather_pp=required.gather_pp or forced.gather_pp,
         gather_tp=required.gather_tp or forced.gather_tp,
         gather_ep=required.gather_ep or forced.gather_ep,
+        gather_fsdp=required.gather_fsdp or forced.gather_fsdp,
     )
 
 
@@ -135,14 +137,17 @@ class HfWeightIteratorBase(ABC):
         """Backend hook: HF-namespace atomic groups for this model. Default none."""
         return []
 
+    def iter_adapter_tensors(self, adapter, *, materialize: bool = True) -> Iterator[tuple[str, torch.Tensor]]:
+        """Stream one adapter as ``(hf_key, tensor)`` pairs without buffering the full adapter on GPU.
+        Collective: every rank must exhaust the iterator in lockstep; ``materialize=False`` joins the gathers and
+        yields nothing."""
+        for unit in self._iter_hf_adapter_units(adapter, materialize=materialize):
+            yield from unit
+
     def materialize_adapter(self, adapter, *, materialize: bool = True) -> dict[str, torch.Tensor]:
         """One adapter as ``{hf_key: tensor}``, skipping the transport bucketing.
         Collective: ``materialize=False`` joins the gathers, returns {}."""
-        return {
-            name: tensor
-            for unit in self._iter_hf_adapter_units(adapter, materialize=materialize)
-            for name, tensor in unit
-        }
+        return dict(self.iter_adapter_tensors(adapter, materialize=materialize))
 
     @abstractmethod
     def _iter_hf_adapter_units(self, adapter, *, materialize: bool) -> Iterator[list[tuple[str, torch.Tensor]]]:
