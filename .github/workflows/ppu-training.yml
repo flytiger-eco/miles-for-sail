@@ -1,0 +1,76 @@
+name: PPU two-card training
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ppu-training.yml'
+      - '.github/scripts/ppu/train_gsm8k.py'
+      - 'scripts/models/qwen2.5-0.5B.py'
+      - 'tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    # Keep fork code off the cluster and its shared storage.
+    if: >-
+      github.repository == 'flytiger-eco/miles-for-sail' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: read
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Resolve dev-sail by digest to avoid a stale node cache
+        id: resolve
+        shell: bash
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          digest=$(docker buildx imagetools inspect "$repo:dev-sail" --raw | sha256sum | cut -d' ' -f1)
+          echo "ref=$repo@sha256:$digest" >> "$GITHUB_OUTPUT"
+          echo "dev-sail = $repo@sha256:$digest"
+
+  train:
+    needs: image
+    runs-on: k8s-runner-group-cpu-flytiger
+    container: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 70
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Train Qwen2.5-0.5B-Instruct on GSM8K with two PPUs
+        uses: flytiger-eco/shared-workflows/cluster-task@66338b3ca51e5042e46be4a0de1d9a5528eeb7ae
+        with:
+          namespace: ppu-sched
+          node_selector: board-type=ZW-M890P
+          nnodes: 0
+          nproc_per_node: 2
+          image: ${{ needs.image.outputs.ref }}
+          timeout_minutes: 60
+          extra_env: PPU_UT_ROOT=${{ secrets.PPU_UT_ROOT }}
+          command: |
+            set -euo pipefail
+            cd "$SOURCE_DIR"
+            git config --global --add safe.directory "$PWD"
+            export PYTHONPATH="$PWD:${PYTHONPATH:-}"
+            export HF_HUB_OFFLINE=1 MILES_SCRIPT_GRACEFUL_RAY_STOP=1
+            export no_proxy="127.0.0.1,localhost,${POD_IP},${no_proxy:-${NO_PROXY:-}}"
+            export NO_PROXY="$no_proxy"
+            export MILES_SCRIPT_EXTRA_ENV_VARS='{"HF_HUB_OFFLINE":"1","SGLANG_MEMORY_SAVER_CUDA_GRAPH":"false"}'
+            echo "Testing ${{ github.sha }} on two PPUs"
+            python3 -u .github/scripts/ppu/train_gsm8k.py
