@@ -310,6 +310,7 @@ jobs:
           FILE_RUN_PULL_NUMBER: ${{ inputs.pull_number }}
           FILE_RUN_TEST_FILE: ${{ inputs.test_file }}
           FILE_RUN_RUN_ID: ${{ github.run_id }}
+          FILE_RUN_HW: ${{ needs.resolve-file-run.outputs.hw }}
           FILE_RUN_SUITE: ${{ needs.resolve-file-run.outputs.suite }}
           FILE_RUN_RESOLVE_RESULT: ${{ needs.resolve-file-run.result }}
           # A CUDA file runs in exactly one of the two jobs; the other one is skipped.

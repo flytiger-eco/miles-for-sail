@@ -1203,6 +1203,7 @@ class FileRunStatus(NamedTuple):
     resolve_result: str
     execute_result: str
     rocm_timeout: str = ""
+    hw: str = ""
 
 
 def _file_run_status_inputs(environ):
@@ -1247,6 +1248,7 @@ def _file_run_status_inputs(environ):
             resolve_result=results["resolve"],
             execute_result=executed[0] if executed else "",
             rocm_timeout=rocm_timeout,
+            hw=environ.get("FILE_RUN_HW", ""),
         ),
         comment_id,
     )
@@ -1271,6 +1273,8 @@ def _file_run_outcome(status):
         return "passed", ""
     if status.execute_result == "failure":
         return "failed", "The execution job failed; inspect the workflow run for the failing step."
+    if REPOSITORY == "flytiger-eco/miles-for-sail" and status.hw == "cuda":
+        return "unsupported", "GPU single-file reruns are not yet supported on Zhenwu-M890. No test ran."
     return "failed", "No CPU, CUDA, or ROCm execution job ran."
 
 
@@ -1294,7 +1298,7 @@ def announce_file_run(api, status):
 
 def report_file_run(api, status, comment_id):
     outcome, explanation = _file_run_outcome(status)
-    icon = {"passed": "✅", "failed": "❌", "cancelled": "⚪"}[outcome]
+    icon = {"passed": "✅", "failed": "❌", "cancelled": "⚪", "unsupported": "⚠️"}[outcome]
     run_url = f"https://github.com/{REPOSITORY}/actions/runs/{status.run_id}"
     elapsed = _format_duration(_run_elapsed(api, status.run_id, _utc_now()))
     where = f" on `{status.suite}`" if status.suite else ""
@@ -1304,6 +1308,9 @@ def report_file_run(api, status, comment_id):
     lines.append(_file_run_marker(status.run_id))
     body = "\n\n".join(lines)
     api.update_issue_comment(comment_id, body)
+    if outcome == "unsupported":
+        # Every execution job was skipped. Fail the workflow as well as notifying the requester.
+        raise CommentCommandError(explanation)
     return {
         "comment_id": comment_id,
         "decision": f"FILE_RUN_{outcome.upper()}",

@@ -70,7 +70,7 @@ def test_rocm_file_lookup_withholds_hosted_login_and_propagates_errors(tmp_path)
     assert login["if"] == "github.repository == 'radixark/miles' && inputs.hw != 'rocm' && inputs.ci_image_tag == ''"
     step = next(step for step in steps if step.get("id") == "image")
     binary = tmp_path / "python3"
-    binary.write_text("#!/bin/sh\nexit 1\n")
+    binary.write_text('#!/bin/sh\necho "$*" > "$LOOKUP_CALL"\nexit 1\n')
     binary.chmod(0o755)
     output = tmp_path / "output"
     result = subprocess.run(
@@ -79,6 +79,8 @@ def test_rocm_file_lookup_withholds_hosted_login_and_propagates_errors(tmp_path)
         env={
             **os.environ,
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "radixark/miles",
+            "LOOKUP_CALL": str(tmp_path / "lookup-call"),
             "CI_HW": "rocm",
             "CI_IMAGE_TAG": "",
             "PULL_NUMBER": "42",
@@ -86,6 +88,7 @@ def test_rocm_file_lookup_withholds_hosted_login_and_propagates_errors(tmp_path)
         },
     )
     assert result.returncode != 0
+    assert ".github/workflows/scripts/rocm_pr_image.py 42" in (tmp_path / "lookup-call").read_text()
     assert not output.exists()
 
 

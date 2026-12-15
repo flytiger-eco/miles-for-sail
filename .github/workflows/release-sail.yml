@@ -1,3 +1,4 @@
+# doc-dev: docs/developer/ci/04-release.md
 name: Promote Zhenwu-M890 dev image
 
 on:

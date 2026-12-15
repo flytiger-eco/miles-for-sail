@@ -48,7 +48,7 @@ def cancel_merged_file_runs(event, request=github_request):
                 raise RuntimeError(f"File-run listing exceeds GitHub's 1000-run limit for {status}")
             for run in result["workflow_runs"]:
                 if (
-                    run["path"] == f".github/workflows/{WORKFLOW}"
+                    run["path"].partition("@")[0] == f".github/workflows/{WORKFLOW}"
                     and run["event"] == "workflow_dispatch"
                     and run["status"] != "completed"
                     and title.fullmatch(run["display_title"])
