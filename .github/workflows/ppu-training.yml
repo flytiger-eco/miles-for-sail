@@ -1,13 +1,14 @@
 name: PPU two-card training
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/ppu-training.yml'
-      - '.github/scripts/ppu/train_gsm8k.py'
-      - 'scripts/models/qwen2.5-0.5B.py'
-      - 'tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py'
+  workflow_call:
+    inputs:
+      image_tag:
+        type: string
+        required: true
+    secrets:
+      PPU_UT_ROOT:
+        required: true
   workflow_dispatch:
 
 concurrency:
@@ -33,14 +34,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Resolve dev-sail by digest to avoid a stale node cache
+      - name: Resolve the training image by digest to avoid a stale node cache
         id: resolve
         shell: bash
+        env:
+          TAG: ${{ inputs.image_tag || 'dev-sail' }}
         run: |
           repo="ghcr.io/${GITHUB_REPOSITORY,,}"
-          digest=$(docker buildx imagetools inspect "$repo:dev-sail" --raw | sha256sum | cut -d' ' -f1)
+          digest=$(docker buildx imagetools inspect "$repo:$TAG" --raw | sha256sum | cut -d' ' -f1)
           echo "ref=$repo@sha256:$digest" >> "$GITHUB_OUTPUT"
-          echo "dev-sail = $repo@sha256:$digest"
+          echo "$TAG = $repo@sha256:$digest"
 
   train:
     needs: image

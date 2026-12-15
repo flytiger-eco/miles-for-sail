@@ -104,6 +104,8 @@ TPU does not use this priority; see [TPU](/developer/ci/platforms/tpu#environmen
 
 Same-repository PR builds publish `pr-<number>-sail` to `ghcr.io/<owner>/<repo>` (lowercase). Each successful rebuild updates that PR's tag. Fork PRs and PR runs triggered by Dependabot only build the image. A qualifying push to `main` publishes `dev-sail` and `dev-sail-<YYYYMMDDHHMM>`.
 
+For eligible same-repository PRs, `ppu-docker-build.yml` calls `ppu-training.yml` when the training workflow, launcher, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-PPU training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-sail` digest.
+
 The Zhenwu-M890 image supports Megatron training with the base image's SAIL torch 2.13. TorchTitan requires torch 2.14 or newer. To build locally from the repository root, run:
 
 ```bash

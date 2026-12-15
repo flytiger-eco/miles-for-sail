@@ -3,8 +3,8 @@
 # docker/build.py:
 #       python docker/build.py --variant sail --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
 #
-# Built on the upstream sglang-miles checkout with one SAIL dual-GEMM guard
-# patch, on the SAIL platform base image and its matching platform packages.
+# Built on the upstream sglang-miles checkout with SAIL patches for dual GEMM
+# and activation math, on the SAIL base image and its matching platform packages.
 # This torch 2.13 image supports Megatron training. TorchTitan requires torch >=2.14.
 
 ARG SAIL_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.1-2.13.0-ubuntu24.04-cuda13.0-py312-20261103
@@ -32,7 +32,7 @@ WORKDIR /root/
 
 ENV GIT_HTTP_LOW_SPEED_LIMIT=1024 GIT_HTTP_LOW_SPEED_TIME=60
 RUN git config --global http.version HTTP/1.1
-COPY docker/sail_patch/sglang_dual_gemm_sail_guard.patch /tmp/sglang-patches/sglang_dual_gemm_sail_guard.patch
+COPY docker/sail_patch/sglang_*.patch /tmp/sglang-patches/
 
 # ======================================== Apt dependencies =============================================
 
@@ -46,7 +46,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends rsync && \
 # Same source as upstream main: sgl-project/sglang sglang-miles.
 # radix_transfer_plugins ships with it. This commit already carries the initial
 # in-tree SAIL platform (upstream PR #43826: platforms/sail.py, is_sail,
-# sailify). The only source patch applied here is the dual-GEMM SAIL guard.
+# sailify). Keep the remaining compatibility patches local to this image.
+# Pins before SGLang #48942 already use standard math in the kernel itself.
 RUN set -eu; \
     git init /sgl-workspace/sglang; \
     cd /sgl-workspace/sglang; \
@@ -58,8 +59,10 @@ RUN set -eu; \
       git checkout --detach "${SGLANG_COMMIT}"; \
       test "$(git rev-parse HEAD)" = "${SGLANG_COMMIT}"; \
     fi; \
-    git apply --check /tmp/sglang-patches/sglang_dual_gemm_sail_guard.patch; \
-    git apply /tmp/sglang-patches/sglang_dual_gemm_sail_guard.patch
+    git apply /tmp/sglang-patches/sglang_dual_gemm_sail_guard.patch; \
+    if [ -f python/sglang/kernels/jit/include/sgl_kernel/activation.cuh ]; then \
+      git apply /tmp/sglang-patches/sglang_activation_sail_math.patch; \
+    fi
 
 RUN set -eu; \
     git clone --branch "${MEGATRON_BRANCH}" --single-branch --depth 1 \
