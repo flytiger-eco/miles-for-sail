@@ -1750,7 +1750,6 @@ def test_sail_file_command_dispatches_cpu_and_rejects_rocm(monkeypatch):
     assert not api.calls
 
 
-
 def test_rocm_file_command_dispatches_the_requested_backend():
     api = FakeAPI(pull(), permission="write")
     HANDLER.process_event(event(body=f"{RUN_FILE_BODY} --hw rocm"), policy(), api)
