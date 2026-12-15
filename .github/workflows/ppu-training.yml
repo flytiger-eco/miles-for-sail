@@ -75,5 +75,43 @@ jobs:
             export no_proxy="127.0.0.1,localhost,${POD_IP},${no_proxy:-${NO_PROXY:-}}"
             export NO_PROXY="$no_proxy"
             export MILES_SCRIPT_EXTRA_ENV_VARS='{"HF_HUB_OFFLINE":"1","SGLANG_MEMORY_SAVER_CUDA_GRAPH":"false"}'
+
+            # Stage only the inputs. Keep the shared NAS path out of the test's logs.
+            mountpoint -q /mnt/wl_nas && [[ /mnt/wl_nas -ef /wl_nas ]] || { echo "Missing NAS mount"; exit 1; }
+            root=$(realpath -m "${PPU_UT_ROOT:?}")
+            unset PPU_UT_ROOT
+            [[ $root == /mnt/wl_nas/* ]] || { echo "Invalid PPU_UT_ROOT"; exit 1; }
+            mkdir -p "$root"
+            work=$(mktemp -d)
+            trap 'rm -rf -- "$work"' EXIT
+            export MILES_SCRIPT_MODEL_DIR="$work" MILES_SCRIPT_DATA_DIR="$work"
+
+            stage_inputs() {
+              local kind=$1 repo=$2 revision=$3 name=${2##*/} cache file
+              local -a missing=()
+              shift 3
+              cache=$(find "$root" -type d -name "$name")
+              [[ $cache != *$'\n'* ]] || { echo "Ambiguous NAS cache for $name"; exit 1; }
+              cache=${cache:-"$root/$name"}
+              [[ ! -L $cache ]] || { echo "Unexpected symlink for $name"; exit 1; }
+              mkdir -p "$cache" "$work/$name"
+              for file in "$@"; do
+                [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file"; exit 1; }
+                if [[ -f $cache/$file ]]; then
+                  cp "$cache/$file" "$work/$name/"
+                else
+                  missing+=("$file")
+                fi
+              done
+              if (( ${#missing[@]} )); then
+                HF_HUB_OFFLINE=0 hf download "$repo" "${missing[@]}" --repo-type "$kind" \
+                  --revision "$revision" --local-dir "$work/$name"
+                rsync -r --ignore-existing --exclude=.cache "$work/$name/" "$cache/"
+              fi
+            }
+            stage_inputs model Qwen/Qwen2.5-0.5B-Instruct 7ae557604adf67be50417f59c2c2f167def9a775 \
+              config.json generation_config.json merges.txt model.safetensors tokenizer.json tokenizer_config.json vocab.json
+            stage_inputs dataset zhuzilin/gsm8k 0cbd9f31d91ac21a7613dcbc7fef992adac459ae train.parquet test.parquet
+
             echo "Testing ${{ github.sha }} on two PPUs"
-            python3 -u .github/scripts/ppu/train_gsm8k.py
+            python3 -u tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py
