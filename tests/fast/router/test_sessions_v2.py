@@ -61,6 +61,7 @@ def _serve_router(extra_args: dict | None = None):
             "use_output_store": False,
             "multimodal_token_space_processing": False,
             "shared_media_dir": None,
+            "inline_media": False,
             "rollout_top_logprobs_num": 0,
             "rollout_sampling_logprobs_mode": "selected",
             "sglang": make_sglang_config(speculative_algorithm=None),
@@ -703,6 +704,16 @@ class TestSessionExtraKey:
 
         assert response.status_code == 200
         assert router_env.backend.request_log[-1]["extra_key"] == "mine"
+
+
+class TestSessionPriority:
+    def test_session_priority_overrides_client_priority(self, router_env):
+        session_id = _create_session(router_env.url, priority=3)
+        response = _post_chat(
+            router_env.url, session_id, {"messages": [{"role": "user", "content": "hi"}], "priority": 99}
+        )
+        assert response.status_code == 200
+        assert router_env.backend.request_log[-1]["priority"] == 3
 
 
 class TestSessionFitMaxSeqLen:

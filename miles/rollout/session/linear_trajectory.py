@@ -170,6 +170,7 @@ class LinearTrajectory:
     evaluation: bool = False
     sampling_defaults: dict[str, Any] = field(default_factory=dict)
     sampling_support_replay: bool = False
+    priority: int | None = None
     forcing_refused_turns: int = 0
     # Why a turn showed routing replay forcing is not wired; /samples fails with it too.
     forcing_contract_error: str | None = None
@@ -507,6 +508,7 @@ class SessionRegistry:
         sampling_defaults: dict[str, Any] | None = None,
         sampling_support_replay: bool = False,
         extra_key: str | None = None,
+        priority: int | None = None,
         max_seq_len: int | None = None,
     ) -> str:
         assert extra_key is None, (
@@ -521,6 +523,7 @@ class SessionRegistry:
             evaluation=evaluation,
             sampling_defaults=dict(sampling_defaults or {}),
             sampling_support_replay=sampling_support_replay,
+            priority=priority,
         )
         return session_id
 

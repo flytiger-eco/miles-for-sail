@@ -332,6 +332,7 @@ class SessionCore:
         evaluation: bool = False,
         sampling_defaults: dict | None = None,
         extra_key: str | None = None,
+        priority: int | None = None,
         max_seq_len: int | None = None,
     ) -> Response:
         session_id = self.registry.create_session(
@@ -339,6 +340,7 @@ class SessionCore:
             sampling_defaults=sampling_defaults,
             sampling_support_replay=not evaluation and self.config.use_sampling_support_replay,
             extra_key=extra_key,
+            priority=priority,
             max_seq_len=max_seq_len,
         )
         return Response(content=_render_json({"session_id": session_id}), status_code=200, media_type=JSON_MEDIA_TYPE)
@@ -496,6 +498,7 @@ class SessionCore:
                 token_space=self.config.multimodal_token_space_processing,
             )
             self._maybe_request_addition_r3(request_body, session.token_ids, request_body["input_ids"])
+            _add_session_priority(request_body, session)
             if self.config.use_rollout_routing_replay_forcing and "routed_experts_start_len" in request_body:
                 request_body["routed_experts_session_key"] = session_id
 
@@ -590,6 +593,7 @@ class SessionCore:
             client_args,
             token_space=self.config.multimodal_token_space_processing,
             media_dir=self.config.shared_media_dir,
+            inline=self.config.inline_media,
         )
 
     async def _proxy_turn(
@@ -634,3 +638,9 @@ class SessionCore:
             ProxyRequest(method=method, query=query), path, body=body, headers=headers
         )
         return proxy_result_to_response(result)
+
+
+def _add_session_priority(request_body: dict, session) -> None:
+    if session.priority is not None:
+        # Rollout owns scheduling priority, so session priority intentionally overrides any client-supplied value.
+        request_body["priority"] = session.priority

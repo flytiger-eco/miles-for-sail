@@ -20,7 +20,11 @@ from tests.fast.fixtures.megatron_config_fixtures import encode_megatron_config,
 from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
 
 from miles.backends.fsdp_utils.arguments import build_fsdp_parser
-from miles.backends.megatron_utils.megatron_config import MegatronConfig, get_megatron_arg_parser
+from miles.backends.megatron_utils.megatron_config import (
+    MegatronConfig,
+    MegatronTrainerConfig,
+    get_megatron_arg_parser,
+)
 from miles.backends.sglang_utils.arguments import add_sglang_arguments, collect_eval_sglang_overrides
 from miles.backends.sglang_utils.arguments import validate_args as validate_sglang_args
 from miles.backends.sglang_utils.sglang_api_client import WorkerType
@@ -37,6 +41,7 @@ from miles.utils.arguments import (
     _check_stop_token_replace_streaming_session,
     _compute_custom_inference_engine_provider_path,
     _compute_rollout_external,
+    _disable_weight_update_check_on_trained_load,
     _maybe_apply_dumper_overrides,
     _resolve_api_server_port,
     _resolve_ft_components,
@@ -44,6 +49,7 @@ from miles.utils.arguments import (
     _resolve_rollout_functions,
     _resolve_run_uuid,
     _resolve_sample_ownership_check,
+    _resolve_skip_actor_forward_only,
     _validate_deploy_component,
     _validate_fused_lm_head_lora_targets,
     _validate_rematerialize_param_from_master_weight,
@@ -55,6 +61,7 @@ from miles.utils.arguments import (
     supports_partial_target_weight_update,
     validate_async_off_policy_correction,
     validate_compile_warmup,
+    validate_external_engine_discovery_timeout,
     validate_log_probs_backend_args,
     validate_miles_ext_kernels_args,
     validate_skip_actor_forward_only,
@@ -1143,12 +1150,13 @@ class TestClusterBackend:
         with pytest.raises(AssertionError, match="--use-distributed-post"):
             miles_validate_args(args)
 
-    def test_refuses_a_kubernetes_run_that_uses_the_output_store(self):
-        """Its launcher renders engine commands before it points Mooncake at the in-cluster master."""
+    def test_a_kubernetes_run_may_use_the_output_store(self):
+        """Its engines name the store their pod address and the in-cluster master, so it has nothing to refuse."""
         args = self._parse(["--cluster-backend", "kubernetes", "--num-rollout", "1", "--use-output-store"])
 
-        with pytest.raises(AssertionError, match="--use-output-store"):
-            miles_validate_args(args)
+        miles_validate_args(args)
+
+        assert args.use_output_store
 
     def test_refuses_a_kubernetes_run_that_drives_multi_lora(self, tmp_path: Path, monkeypatch) -> None:
         """The multi-LoRA controller calls into RayWorkerManager, which this backend never instantiates."""
@@ -1288,6 +1296,17 @@ def test_fused_log_probs_backend_rejects_what_it_does_not_cover(extra, vocab_siz
         validate_log_probs_backend_args(args)
 
 
+def _discovery_timeout_args(timeout: float) -> SimpleNamespace:
+    return SimpleNamespace(rollout_external_engine_discovery_timeout=timeout)
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("nan"), float("inf")])
+def test_external_engine_discovery_timeout_must_be_positive_and_finite(timeout):
+    """0 would probe once, NaN would retry forever, inf never gives up; none of them is a deadline."""
+    with pytest.raises(ValueError, match="must be a positive, finite number of seconds"):
+        validate_external_engine_discovery_timeout(_discovery_timeout_args(timeout))
+
+
 def _fused_lm_head_args(extra):
     parser = argparse.ArgumentParser()
     get_miles_extra_args_provider()(parser)
@@ -1296,6 +1315,8 @@ def _fused_lm_head_args(extra):
     args.use_sampling_support_replay = False  # derived by miles_validate_args
     args.overlap_moe_expert_parallel_comm = False  # Megatron flags
     args.defer_embedding_wgrad_compute = False
+    args.cross_entropy_loss_fusion = False
+    args.cross_entropy_fusion_impl = "native"
     return args
 
 
@@ -1367,6 +1388,15 @@ def test_fused_lm_head_backend_warns_once_that_mtp_heads_keep_their_logits(mtp_t
     with caplog.at_level(logging.WARNING, logger="miles.utils.arguments"):
         validate_log_probs_backend_args(_fused_lm_head_args(extra))
     assert caplog.text.count("does not cover the MTP heads") == int(mtp_training)
+
+
+def test_fused_lm_head_backend_does_not_warn_when_the_mtp_loss_skips_its_logits(caplog):
+    args = _fused_lm_head_args(["--train-backend", "megatron", "--enable-mtp-training"])
+    args.cross_entropy_loss_fusion = True
+    args.cross_entropy_fusion_impl = "linear"
+    with caplog.at_level(logging.WARNING, logger="miles.utils.arguments"):
+        validate_log_probs_backend_args(args)
+    assert "does not cover the MTP heads" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -2036,6 +2066,16 @@ class TestIndepDpBatchSchedule:
 
         assert args.indep_dp
         assert args.use_dynamic_batch_size
+
+
+def test_trainer_fault_tolerance_refuses_a_single_mooncake_replica():
+    """Trainers contribute the Mooncake segments, so a killed trainer would take the only copy of what it held."""
+    args = _parse_megatron_args(
+        ["--cluster-backend", "kubernetes", "--use-fault-tolerance", "--ft-components", "train"] + DYNAMIC_BATCH_ARGS
+    )
+
+    with pytest.raises(AssertionError, match="--mooncake-replica-num 2 or more"):
+        miles_validate_args(args)
 
 
 def test_rollout_fault_tolerance_rejects_a_dedicated_eval_fleet():
@@ -2981,6 +3021,20 @@ class TestTitoFixedTemplateConfiguration:
         miles_validate_args(args)
         assert args.apply_chat_template_kwargs == {"clear_thinking": False, "enable_thinking": True}
 
+    def test_kimi_k3_uses_native_encoder_and_keeps_launch_kwargs(self):
+        args = self._parse(
+            [
+                "--use-session-server",
+                "--tito-model",
+                "kimi_k3",
+                "--apply-chat-template-kwargs",
+                '{"thinking_effort": "max"}',
+            ]
+        )
+        miles_validate_args(args)
+        assert args.chat_template_path is None
+        assert args.apply_chat_template_kwargs == {"thinking_effort": "max"}
+
     def test_named_family_rejects_custom_template(self):
         args = self._parse(
             [
@@ -3651,8 +3705,9 @@ class TestValidateRematerializeParamFromMasterWeight:
 @pytest.mark.parametrize(
     ("extra_args", "expected"),
     [
-        ([], False),
+        ([], None),
         (["--skip-actor-forward-only"], True),
+        (["--no-skip-actor-forward-only"], False),
     ],
 )
 def test_skip_actor_forward_only_flag_is_parsed(extra_args, expected):
@@ -3724,6 +3779,97 @@ def _make_skip_actor_forward_only_args(**overrides) -> SimpleNamespace:
     )
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
+
+
+class TestResolveSkipActorForwardOnly:
+    @staticmethod
+    def _args(**overrides) -> SimpleNamespace:
+        return _make_skip_actor_forward_only_args(
+            **{
+                "skip_actor_forward_only": None,
+                "ci_test": False,
+                "ci_disable_logprobs_checker": False,
+                "debug_rollout_only": False,
+                "allow_partial_train_step": False,
+                "disable_rollout_trim_samples": False,
+                "custom_model_provider_path": None,
+                "custom_megatron_before_train_step_hook_path": None,
+                "rollout_data_postprocess_path": None,
+                **overrides,
+            }
+        )
+
+    def test_an_unset_flag_skips_the_pass_when_it_is_redundant(self):
+        """One optimizer step with nothing reading the pass: the training forward already yields its log-probs."""
+        assert _resolve_skip_actor_forward_only(self._args()) is True
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"num_steps_per_rollout": 2},
+            {"global_batch_size": 32},
+            {"kl_coef": 0.1},
+            {"hidden_dropout": 0.1},
+            {"use_rollout_entropy": True},
+            {"score_untrained_samples": True},
+            {"loss_type": "custom_loss"},
+            {"train_backend": "fsdp"},
+        ],
+    )
+    def test_an_unset_flag_keeps_the_pass_wherever_a_requested_skip_is_rejected(self, overrides):
+        """What rejects --skip-actor-forward-only must never be skipped silently."""
+        args = self._args(**overrides)
+
+        assert _resolve_skip_actor_forward_only(args) is False
+        with pytest.raises(AssertionError, match="--skip-actor-forward-only"):
+            validate_skip_actor_forward_only(args)
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"use_dynamic_global_batch_size": True},
+            {"multi_lora": True},
+            {"allow_partial_train_step": True},
+            {"disable_rollout_trim_samples": True},
+        ],
+    )
+    def test_an_unset_flag_keeps_the_pass_when_one_optimizer_step_is_not_fixed_by_the_arguments(self, overrides):
+        """An explicit request may rely on the trainer's runtime assert; an unrequested skip must not risk it."""
+        args = self._args(**overrides)
+
+        validate_skip_actor_forward_only(args)
+        assert _resolve_skip_actor_forward_only(args) is False
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"custom_model_provider_path": "pkg.model_provider"},
+            {"custom_megatron_before_train_step_hook_path": "pkg.hook"},
+            {"rollout_data_postprocess_path": "pkg.postprocess"},
+        ],
+    )
+    def test_an_unset_flag_keeps_the_pass_when_custom_code_reads_or_runs_the_forward(self, overrides):
+        """Only an explicit request vouches that custom code neither changes the training forward nor reads the pass."""
+        args = self._args(**overrides)
+
+        validate_skip_actor_forward_only(args)
+        assert _resolve_skip_actor_forward_only(args) is False
+
+    def test_an_unset_flag_keeps_the_pass_the_ci_log_prob_checker_reads(self):
+        """The checker compares rollout/log_probs and says nothing when that metric is missing."""
+        assert _resolve_skip_actor_forward_only(self._args(ci_test=True)) is False
+        assert _resolve_skip_actor_forward_only(self._args(ci_test=True, ci_disable_logprobs_checker=True)) is True
+
+    def test_an_unset_flag_resolves_to_no_skip_in_a_run_without_a_trainer(self):
+        assert _resolve_skip_actor_forward_only(self._args(debug_rollout_only=True)) is False
+
+    def test_an_explicit_choice_is_kept(self):
+        assert _resolve_skip_actor_forward_only(self._args(skip_actor_forward_only=False)) is False
+        assert _resolve_skip_actor_forward_only(self._args(skip_actor_forward_only=True, ci_test=True)) is True
+
+    def test_a_requested_skip_is_still_validated(self):
+        with pytest.raises(AssertionError, match="--num-steps-per-rollout 2"):
+            _resolve_skip_actor_forward_only(self._args(skip_actor_forward_only=True, num_steps_per_rollout=2))
 
 
 class TestValidateSkipActorForwardOnly:
@@ -4110,12 +4256,7 @@ class TestWeightTransferModeSelection:
         "body,extra,error",
         [
             ("update_weight_transfer_mode: typo\n", [], "Unknown --update-weight-transfer-mode"),
-            ("update_weight_transfer_mode: broadcast_packed\n", ["--colocate"], "requires Megatron non-colocated"),
-            (
-                "update_weight_transfer_mode: broadcast_packed\n",
-                ["--train-backend", "fsdp"],
-                "requires Megatron non-colocated",
-            ),
+            ("update_weight_transfer_mode: broadcast_packed\n", ["--colocate"], "non-colocated weight transfer"),
         ],
     )
     def test_yaml_cannot_bypass_mode_validation(self, tmp_path, body, extra, error):
@@ -4602,6 +4743,58 @@ def test_hf_validate_args_rejects_indexer_replay_on_packed_thd_for_deepseek_v41(
     hf_validate_args(args, hf_config)
 
 
+@pytest.mark.parametrize(
+    ("num_layers", "dsa_layers", "expected_streams"),
+    [
+        (4, [4], 1),
+        (4, [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 93], 1),
+        (93, [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 93], 24),
+    ],
+)
+def test_resolve_dsa_indexer_args_sizes_kimi_k31_streams(num_layers, dsa_layers, expected_streams) -> None:
+    from miles.utils.arguments import _resolve_dsa_indexer_args
+
+    hf_config = SimpleNamespace(
+        model_type="kimi_k31",
+        text_config=SimpleNamespace(
+            num_hidden_layers=num_layers,
+            dsa_config={"dsa_layers": dsa_layers, "index_topk": 2048},
+        ),
+    )
+    args = SimpleNamespace(
+        indexer_rope_interleave=True,
+        rollout_indexer_topk_num_streams=None,
+        rollout_indexer_topk_width=None,
+    )
+    _resolve_dsa_indexer_args(args, hf_config)
+    assert args.indexer_rope_interleave is False
+    assert args.rollout_indexer_topk_num_streams == expected_streams
+    assert args.rollout_indexer_topk_width == 2048
+
+
+def test_rollout_indexer_replay_under_cp_rejects_non_megatron_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(torch, "__version__", "2.14.0")
+    argv = [
+        "test",
+        "--train-backend",
+        "torchtitan",
+        "--rollout-batch-size",
+        "2",
+        "--num-rollout",
+        "1",
+        "--actor-num-gpus-per-node",
+        "2",
+        "--rollout-max-response-len",
+        "1024",
+        "--context-parallel-size",
+        "2",
+        "--use-rollout-indexer-replay",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(AssertionError, match="Megatron zigzag CP"):
+        parse_args_and_get_parser()
+
+
 class TestLoRATypeResolution:
     """--lora-type defaults to what each backend trains: native gives every HF projection its own lora_A."""
 
@@ -4643,6 +4836,72 @@ def _compile_warmup_args(**overrides) -> SimpleNamespace:
         context_parallel_size=1,
     )
     return SimpleNamespace(**{**parser_defaults(), **defaults, **overrides})
+
+
+class TestWeightUpdateCheckOnTrainedLoad:
+    """The engines compare the first weight sync with the HF weights they load, which a trained checkpoint is not."""
+
+    @staticmethod
+    def _trainer(model_id: str | None = None) -> MegatronTrainerConfig:
+        return MegatronTrainerConfig(
+            trainer_id=model_id or "actor", model_id=model_id, role="actor", actor_index=0, overrides={}
+        )
+
+    @staticmethod
+    def _args(load: Path | None, **overrides) -> SimpleNamespace:
+        defaults = dict(
+            check_weight_update_equal=True,
+            requested_load=None if load is None else str(load),
+            ckpt_step=None,
+            lora_rank=0,
+            lora_adapter_path=None,
+            lora_train_only=False,
+            lora_sync_sends_base=True,
+        )
+        return SimpleNamespace(**(defaults | overrides))
+
+    def _check_enabled_after(
+        self, load: Path | None, *, trainers: list[MegatronTrainerConfig], ckpt_step=None
+    ) -> bool:
+        args = self._args(load, ckpt_step=ckpt_step)
+        _disable_weight_update_check_on_trained_load(args, trainers=trainers)
+        return args.check_weight_update_equal
+
+    @pytest.mark.parametrize("tracker", [None, "release"])
+    def test_a_trainer_starting_from_hf_weights_keeps_the_check(self, tmp_path: Path, tracker: str | None):
+        """No checkpoint yet, or a converted HF checkpoint, still loads the weights the engines hold."""
+        if tracker is not None:
+            (tmp_path / "latest_checkpointed_iteration.txt").write_text(tracker)
+
+        assert self._check_enabled_after(tmp_path, trainers=[self._trainer()])
+        assert self._check_enabled_after(None, trainers=[self._trainer()])
+
+    @pytest.mark.parametrize("ckpt_step", [None, 0])
+    def test_a_trainer_loading_a_training_checkpoint_turns_the_check_off(self, tmp_path: Path, ckpt_step):
+        if ckpt_step is None:
+            (tmp_path / "latest_checkpointed_iteration.txt").write_text("1")
+        else:
+            (tmp_path / f"iter_{ckpt_step:07d}").mkdir()
+
+        assert not self._check_enabled_after(tmp_path, trainers=[self._trainer()], ckpt_step=ckpt_step)
+
+    def test_one_resumed_policy_turns_the_check_off_for_the_run(self, tmp_path: Path):
+        """The engines snapshot and scramble at startup, before any trainer restores, so the flag is run-wide."""
+        resumed = tmp_path / "trainers" / "b"
+        resumed.mkdir(parents=True)
+        (resumed / "latest_checkpointed_iteration.txt").write_text("7")
+
+        assert self._check_enabled_after(tmp_path, trainers=[self._trainer("a")])
+        assert not self._check_enabled_after(tmp_path, trainers=[self._trainer("a"), self._trainer("b")])
+
+    def test_a_colocated_lora_sync_stops_resending_the_base_once_the_check_is_off(self, tmp_path: Path):
+        """The check made every sync rewrite the frozen base; without it the engines keep their own copy."""
+        (tmp_path / "latest_checkpointed_iteration.txt").write_text("1")
+        args = self._args(tmp_path, lora_rank=8, colocate=True, offload_rollout=True, lora_base_cpu_backup=True)
+
+        _disable_weight_update_check_on_trained_load(args, trainers=[self._trainer()])
+
+        assert not args.lora_sync_sends_base
 
 
 class TestValidateCompileWarmup:
@@ -4716,6 +4975,7 @@ class TestMultimodalTokenSpaceProcessingArgs:
     def test_settings_the_trainer_cannot_follow_are_rejected(self, engine_overrides, external_engines, match):
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            inline_media=False,
             rollout_external_engine_addrs=external_engines,
             trainer_mm_processor_worker_num=1,
             trainer_mm_io_worker_num=0,
@@ -4732,6 +4992,7 @@ class TestMultimodalTokenSpaceProcessingArgs:
         """torchtitan has no consumer of multimodal_train_inputs, so it would train on placeholder tokens alone."""
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            inline_media=False,
             rollout_external_engine_addrs=None,
             hf_checkpoint="/ckpt",
             train_backend=train_backend,
@@ -4743,6 +5004,40 @@ class TestMultimodalTokenSpaceProcessingArgs:
     def test_supported_settings_pass(self):
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            inline_media=False,
+            rollout_external_engine_addrs=None,
+            trainer_mm_processor_worker_num=1,
+            trainer_mm_io_worker_num=0,
+            hf_checkpoint="/ckpt",
+            train_backend="megatron",
+        )
+
+        _check_multimodal_token_space_processing_args(args, sglang=make_sglang_config(**self._SUPPORTED))
+
+    @pytest.mark.parametrize(
+        ("token_space", "shared_media_dir", "match"),
+        [(False, None, "set --multimodal-token-space-processing"), (True, "/shared", "are alternatives")],
+    )
+    def test_inline_media_needs_token_space_and_no_shared_dir(self, token_space, shared_media_dir, match):
+        args = SimpleNamespace(
+            multimodal_token_space_processing=token_space,
+            inline_media=True,
+            shared_media_dir=shared_media_dir,
+            rollout_external_engine_addrs=None,
+            trainer_mm_processor_worker_num=1,
+            trainer_mm_io_worker_num=0,
+            hf_checkpoint="/ckpt",
+            train_backend="megatron",
+        )
+
+        with pytest.raises(ValueError, match=match):
+            _check_multimodal_token_space_processing_args(args, sglang=make_sglang_config(**self._SUPPORTED))
+
+    def test_inline_media_with_token_space_passes(self):
+        args = SimpleNamespace(
+            multimodal_token_space_processing=True,
+            inline_media=True,
+            shared_media_dir=None,
             rollout_external_engine_addrs=None,
             trainer_mm_processor_worker_num=1,
             trainer_mm_io_worker_num=0,
@@ -4757,6 +5052,7 @@ class TestMultimodalTokenSpaceProcessingArgs:
         processor the trainer builds for the actor engines' samples."""
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            inline_media=False,
             rollout_external_engine_addrs=None,
             trainer_mm_processor_worker_num=1,
             trainer_mm_io_worker_num=0,
@@ -4800,6 +5096,7 @@ class TestMultimodalTokenSpaceProcessingArgs:
         """The trainer builds one processor, so two engine groups with different settings cannot both be mirrored."""
         args = SimpleNamespace(
             multimodal_token_space_processing=True,
+            inline_media=False,
             rollout_external_engine_addrs=None,
             trainer_mm_processor_worker_num=1,
             trainer_mm_io_worker_num=0,

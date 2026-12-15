@@ -14,6 +14,7 @@ from miles.utils.workers.env_vars import (
     CELL_INDEX_ENV_VAR,
     NAMESPACE_ENV_VAR,
     POD_INDEX_ENV_VAR,
+    POD_IP_ENV_VAR,
     POD_UID_ENV_VAR,
     RELEASE_ENV_VAR,
     WORKER_METADATA_ENV_VAR,
@@ -37,6 +38,7 @@ _PLATFORM_OWNED_ENV_VARS = [
     CELL_INDEX_ENV_VAR,
     POD_INDEX_ENV_VAR,
     POD_UID_ENV_VAR,
+    POD_IP_ENV_VAR,
     BASE_GPU_ID_ENV_VAR,
     NAMESPACE_ENV_VAR,
     RELEASE_ENV_VAR,
@@ -136,6 +138,8 @@ class RunValues(ValuesModel):
     inference_engines: list[PoolEntry] | None = None
     trainer_engines: list[PoolEntry] | None = None
     env: _EnvVars | None = None
+    # put ahead of the chart's own code paths on every pod's PYTHONPATH, which the chart alone sets
+    extra_python_paths: list[_AbsolutePath] | None = None
     mooncake: MooncakeSection | None = None
     colocate: PairingConfig | None = None
     auto_uninstall: AutoUninstallSection | None = None

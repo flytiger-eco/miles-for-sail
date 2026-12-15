@@ -78,9 +78,12 @@ def _session_metadata(spec_info=None):
 def _patch_agent(monkeypatch, tracer) -> list[str | None]:
     extra_keys: list[str | None] = []
 
-    async def fake_create(args, *, evaluation=False, sampling_params=None, extra_key=None, max_seq_len=None):
+    async def fake_create(
+        args, *, evaluation=False, sampling_params=None, extra_key=None, priority=None, max_seq_len=None
+    ):
         tracer.evaluation = evaluation
         tracer.sampling_params = sampling_params
+        tracer.priority = priority
         tracer.max_seq_len = max_seq_len
         extra_keys.append(extra_key)
         return tracer
@@ -295,7 +298,7 @@ class TestSessionServerInstancesValidation:
         """generate() raises the documented AssertionError when session_server_instances is null or empty, without creating a tracer."""
         created_for: list[object] = []
 
-        async def fake_create(args, *, evaluation=False, sampling_params=None, extra_key=None):
+        async def fake_create(args, *, evaluation=False, sampling_params=None, extra_key=None, priority=None):
             created_for.append(args)
             return _empty_tracer()
 
@@ -331,6 +334,29 @@ class TestRadixCacheExtraKey:
         await agentic_tool_call.generate(_generate_input())
 
         assert extra_keys == [None]
+
+
+class TestRequestPriority:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("priority", [0, 5])
+    async def test_generate_forwards_sample_request_priority_to_session(self, monkeypatch, priority):
+        tracer = _empty_tracer()
+        _patch_agent(monkeypatch, tracer)
+        generate_input = _generate_input()
+        generate_input.sample.request_priority = priority
+
+        await agentic_tool_call.generate(generate_input)
+
+        assert tracer.priority == priority
+
+    @pytest.mark.asyncio
+    async def test_unset_request_priority_forwards_none_to_session(self, monkeypatch):
+        tracer = _empty_tracer()
+        _patch_agent(monkeypatch, tracer)
+
+        await agentic_tool_call.generate(_generate_input())
+
+        assert tracer.priority is None
 
 
 @pytest.mark.asyncio

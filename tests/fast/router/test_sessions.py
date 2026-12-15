@@ -38,10 +38,14 @@ from miles.utils.types import Sample
 _INSTANCE_ID = "0123456789abcdef-0"
 
 
-def _create_session(url: str, *, extra_key: str | None = None, max_seq_len: int | None = None) -> str:
+def _create_session(
+    url: str, *, extra_key: str | None = None, priority: int | None = None, max_seq_len: int | None = None
+) -> str:
     body = {}
     if extra_key is not None:
         body["extra_key"] = extra_key
+    if priority is not None:
+        body["priority"] = priority
     if max_seq_len is not None:
         body["max_seq_len"] = max_seq_len
     return requests.post(f"{url}/sessions", json=body, timeout=5.0).json()["session_id"]
@@ -1086,3 +1090,26 @@ class TestSessionMaxSeqLen:
         response = requests.post(f"{router_env.url}/sessions", json={"max_seq_len": 4096}, timeout=5.0)
 
         assert response.status_code == 500
+
+
+class TestSessionPriority:
+    MESSAGES = [{"role": "user", "content": "prioritize me"}]
+
+    @pytest.mark.parametrize(
+        ("session_priority", "client_body", "expected"),
+        [
+            (0, {}, 0),
+            (3, {"priority": 99}, 3),
+            (None, {"priority": 99}, 99),
+        ],
+        ids=["absent", "overrides_client", "session_unset"],
+    )
+    def test_session_priority_is_forwarded_and_overrides_client_priority(
+        self, router_env, session_priority, client_body, expected
+    ):
+        session_id = _create_session(router_env.url, priority=session_priority)
+
+        response = _post_chat(router_env.url, session_id, {"messages": self.MESSAGES, **client_body})
+
+        assert response.status_code == 200
+        assert router_env.backend.request_log[-1]["priority"] == expected

@@ -53,6 +53,7 @@ from miles.utils.bf16_stochastic_rounding import (
 from miles.utils.dumper_utils import DumperMegatronUtil, DumperPhase
 from miles.utils.lora.utils import is_multi_lora_enabled
 from miles.utils.memory_utils import clear_memory
+from miles.utils.nvfp4_fake_qat import nvfp4_fake_qat_amax_cache
 from miles.utils.test_utils.fault_injector.controller import reach_fault_hook
 from miles.utils.test_utils.fault_injector.models import FaultHookName
 from miles.utils.tracking_utils.structured_log import log_structured
@@ -420,18 +421,19 @@ def forward_only(
     config.timers = None
     forward_data_store = []
     num_steps_per_rollout = len(num_microbatches)
-    for step_id in range(num_steps_per_rollout):
-        # collect_non_loss_data
-        forward_data_store += forward_backward_func(
-            forward_step_func=forward_step,
-            data_iterator=data_iterator,
-            model=model_chunks,
-            num_microbatches=num_microbatches[step_id],
-            seq_length=args.backend.seq_length,
-            micro_batch_size=args.backend.micro_batch_size,
-            forward_only=True,
-            collect_non_loss_data=True,
-        )
+    with nvfp4_fake_qat_amax_cache():
+        for step_id in range(num_steps_per_rollout):
+            # collect_non_loss_data
+            forward_data_store += forward_backward_func(
+                forward_step_func=forward_step,
+                data_iterator=data_iterator,
+                model=model_chunks,
+                num_microbatches=num_microbatches[step_id],
+                seq_length=args.backend.seq_length,
+                micro_batch_size=args.backend.micro_batch_size,
+                forward_only=True,
+                collect_non_loss_data=True,
+            )
 
     # Move model back to the train mode.
     for model_module in model_chunks:
@@ -584,7 +586,7 @@ def run_forward_backward_pass(
 
     # Forward pass.
     forward_backward_func = get_forward_backward_func()
-    with torch.no_grad() if forward_only else nullcontext():
+    with torch.no_grad() if forward_only else nullcontext(), nvfp4_fake_qat_amax_cache():
         return forward_backward_func(
             forward_step_func=forward_step,
             data_iterator=data_iterator,
@@ -802,6 +804,14 @@ def setup_train_iteration_config(args, model, optimizer, disable_optimizer):
     return config
 
 
+def _mtp_depth_losses(tracker: dict, scale: float) -> list[float]:
+    """One loss per MTP depth from Megatron's reduced tracker; empty when it tracked none."""
+    for key in ("values", "loss_values"):
+        if key in tracker:
+            return (tracker[key] * scale).reshape(-1).tolist()
+    return []
+
+
 def train(
     args: TrainerConfig,
     rollout_id: int,
@@ -906,26 +916,25 @@ def train(
                 pre_hook_enabled = True
 
         mtp_losses = None
+        mtp_depth_losses: list[float] = []
         if args.enable_mtp_training:
             from megatron.core.transformer.multi_token_prediction import MTPLossLoggingHelper
 
             mtp_loss_scale = 1.0 if args.backend.calculate_per_token_loss else 1 / num_microbatches[step_id]
             MTPLossLoggingHelper.reduce_loss_in_tracker()
-            tracker = MTPLossLoggingHelper.tracker
-            # here we assume only one mtp layer
-            if "values" in tracker:
-                mtp_losses = (tracker["values"] * mtp_loss_scale).item()
-            elif "loss_values" in tracker:
-                mtp_losses = (tracker["loss_values"] * mtp_loss_scale).item()
+            mtp_depth_losses = _mtp_depth_losses(MTPLossLoggingHelper.tracker, mtp_loss_scale)
+            if mtp_depth_losses:
+                # `mtp_loss` is the mean over depths.
+                mtp_losses = sum(mtp_depth_losses) / len(mtp_depth_losses)
 
             if mtp_losses is not None:
                 MTPLossLoggingHelper.clean_loss_in_tracker()
 
-                # CI check: verify MTP loss is within expected bounds
+                # CI check: the bound is for the first depth; a repeated layer's later depths sit far higher
                 if args.ci_test:
                     from miles.backends.megatron_utils.ci_utils import check_mtp_loss
 
-                    check_mtp_loss(mtp_losses)
+                    check_mtp_loss(mtp_depth_losses[0])
 
         # per train step log.
         if (train_step_outcome == TrainStepOutcome.NORMAL) and is_first_replica_megatron_main_rank():
@@ -938,6 +947,9 @@ def train(
             extra_metrics = {}
             if args.enable_mtp_training and mtp_losses is not None:
                 extra_metrics["mtp_loss"] = mtp_losses
+                if len(mtp_depth_losses) > 1:
+                    for depth, depth_loss in enumerate(mtp_depth_losses, start=1):
+                        extra_metrics[f"mtp_loss_depth_{depth}"] = depth_loss
 
             if not disable_optimizer:
                 for param_group_id, param_group in enumerate(optimizer.param_groups):
@@ -1063,6 +1075,7 @@ def initialize_model_and_optimizer(
         role=role,
         checkpointing_context=checkpointing_context,
         resume_from_ckpt=resume_from_ckpt,
+        adapter_no_load_optim=bool(args.backend.no_load_optim),
     )
     return model, optimizer, opt_param_scheduler, load_output
 
@@ -1097,6 +1110,7 @@ def load_model_state(
     checkpointing_context: dict | None,
     resume_from_ckpt: bool,
     adapter_slots: BridgeAdapterSlots | NativeAdapterSlots | None = None,
+    adapter_no_load_optim: bool,
 ) -> LoadCheckpointOutput:
     if is_multi_lora_enabled(args) and args.megatron_to_hf_mode == "bridge":
         # Hide adapter params so the bridge's conversion-task walk doesn't see them
@@ -1141,7 +1155,12 @@ def load_model_state(
     adapter_iteration, adapter_first_rollout = None, 0
     if is_lora_enabled(args) and role == "actor" and args.lora_adapter_path is not None:
         restored = restore_single_lora(
-            model, args, adapter_slots=adapter_slots, optimizer=optimizer, opt_param_scheduler=opt_param_scheduler
+            model,
+            args,
+            adapter_slots=adapter_slots,
+            optimizer=optimizer,
+            opt_param_scheduler=opt_param_scheduler,
+            adapter_no_load_optim=adapter_no_load_optim,
         )
         adapter_iteration, adapter_first_rollout = restored.iteration, restored.first_rollout
         if adapter_iteration is not None:

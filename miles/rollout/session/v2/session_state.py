@@ -67,6 +67,7 @@ class SessionStateV2:
     sampling_defaults: dict[str, Any] = field(default_factory=dict)
     sampling_support_replay: bool = False
     extra_key: str | None = None
+    priority: int | None = None
     # Each turn's prompt and reply must fit it. None = turns are not fitted.
     max_seq_len: int | None = None
 
@@ -263,6 +264,7 @@ class SessionRegistryV2(SessionRegistry):
         sampling_defaults: dict[str, Any] | None = None,
         sampling_support_replay: bool = False,
         extra_key: str | None = None,
+        priority: int | None = None,
         max_seq_len: int | None = None,
     ) -> str:
         session_id = uuid.uuid4().hex
@@ -271,6 +273,7 @@ class SessionRegistryV2(SessionRegistry):
             sampling_defaults=dict(sampling_defaults or {}),
             sampling_support_replay=sampling_support_replay,
             extra_key=extra_key,
+            priority=priority,
             max_seq_len=max_seq_len,
         )
         return session_id

@@ -5,6 +5,7 @@ from miles.utils.pydantic_utils import FrozenStrictBaseModel, StrictBaseModel
 
 class CreateSessionRequest(StrictBaseModel):
     extra_key: str | None = None
+    priority: StrictInt | None = None
     evaluation: StrictBool = False
     # v2 only: each turn's prompt and reply must fit it. None = turns are not fitted.
     max_seq_len: StrictInt | None = Field(default=None, ge=1)

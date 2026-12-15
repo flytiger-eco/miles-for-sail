@@ -68,6 +68,7 @@ async def generate(input: GenerateFnInput) -> GenerateFnOutput:
         evaluation=input.evaluation,
         sampling_params=input.sampling_params,
         extra_key=input.sample.kv_cache_namespace,
+        priority=input.sample.request_priority,
         max_seq_len=max_seq_len,
     )
 

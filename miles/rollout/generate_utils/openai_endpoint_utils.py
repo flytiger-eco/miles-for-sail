@@ -60,6 +60,7 @@ class OpenAIEndpointTracer:
         evaluation: bool = False,
         sampling_params: dict | None = None,
         extra_key: str | None = None,
+        priority: int | None = None,
         max_seq_len: int | None = None,
     ):
         instances = args.session_server_instances
@@ -82,6 +83,7 @@ class OpenAIEndpointTracer:
                 **session_params,
                 "evaluation": evaluation,
                 "extra_key": extra_key,
+                "priority": priority,
                 "max_seq_len": fit_max_seq_len,
             }
         )

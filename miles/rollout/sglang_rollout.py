@@ -231,6 +231,8 @@ async def generate(
 
     if (extra_key := sample.kv_cache_namespace) is not None:
         payload["extra_key"] = extra_key
+    if sample.request_priority is not None:
+        payload["priority"] = sample.request_priority
     if lora_rollout_enabled(args):
         payload["lora_path"] = LORA_ADAPTER_NAME
 
@@ -661,6 +663,7 @@ async def eval_rollout_single_dataset(
             apply_chat_template=args.apply_chat_template,
             apply_chat_template_kwargs=args.apply_chat_template_kwargs,
             media_dir=args.shared_media_dir,
+            inline_media=args.inline_media,
             token_space_processing=args.multimodal_token_space_processing,
         )
     dataset = EVAL_PROMPT_DATASET[cache_key]
