@@ -67,7 +67,7 @@ Each generation keeps its own performance baseline, keyed on the stage that exec
 
 ## Manage CI from PR comments
 
-In `flytiger-eco/miles-for-sail`, the gateway accepts only `/rerun-test <test-file>` for registered CPU tests. The resolver reads the PR's registration to identify the hardware. For a CUDA file, the workflow updates the PR comment to explain that Zhenwu-M890 single-file runs are unavailable and fails the run. The gateway rejects `--hw rocm`, label commands, `/clear-labels` and `/rerun-failed-ci` before dispatch. The full command set below applies to `radixark/miles`.
+In `flytiger-eco/miles-for-sail`, the gateway checks the syntax of `/rerun-test <test-file>` and the caller's permissions before dispatch. The workflow then reads the test registration from the PR head to determine the hardware. Only registered CPU files can execute. For a CUDA file, the workflow updates the PR comment to explain that Zhenwu-M890 single-file runs are unavailable and fails the run. The gateway rejects `--hw rocm`, label commands, `/clear-labels` and `/rerun-failed-ci` before dispatch. The full command set below applies to `radixark/miles`.
 
 The PR-comment entrypoint is a command gateway rather than a label handler. Each recognized comment becomes a typed request, and a code-defined static registry selects its fixed handler, policy key, and token capability. The JSON policy controls only access groups and per-command resource allowlists. The registry implements exact-label additions plus `/clear-labels`, `/rerun-failed-ci`, and `/rerun-test`.
 
