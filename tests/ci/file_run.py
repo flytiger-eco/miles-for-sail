@@ -84,12 +84,19 @@ def plan_file_run(
     Kubernetes when both that stage and the test can, otherwise on the one
     backend they share; an explicit backend runs it there or is an error.
     """
-    if hw not in {"auto", "rocm"}:
+    if hw not in {"auto", "rocm", "ppu"}:
         raise FileRunError(f"unsupported file-run hardware: {hw!r}")
     if cluster_backend != "auto" and cluster_backend not in CLUSTER_BACKENDS:
         raise FileRunError(
             f"unsupported cluster backend: {cluster_backend!r}; expected one of {['auto', *CLUSTER_BACKENDS]}"
         )
+    if hw == "ppu":
+        if image_repo != "flytiger-eco/miles-for-sail":
+            raise FileRunError("PPU file runs are only available in miles-for-sail")
+        if cluster_backend != "auto":
+            raise FileRunError("PPU file runs do not accept --cluster-backend")
+        if not re.fullmatch(r"dev-sail(-[0-9]{12})?", image_tag):
+            raise FileRunError("PPU file runs require dev-sail or dev-sail-YYYYMMDDHHMM")
     if hw == "rocm" and cluster_backend != "auto":
         raise FileRunError(
             f"--cluster-backend selects Ray or Kubernetes for a CUDA file; a ROCm file run has no such choice. "
@@ -107,7 +114,12 @@ def plan_file_run(
     registrations = [t for t in all_tests if t.filename == test_file]
     if not registrations:
         raise FileRunError(f"{test_file} has no CI registration; /rerun-test runs only registered test files")
-    requested = {HWBackend.CPU, HWBackend.CUDA} if hw == "auto" else {HWBackend.ROCM}
+    # PPU reuses the GPU registration for sizing only. Never select a CUDA executor for it.
+    requested = {
+        "auto": {HWBackend.CPU, HWBackend.CUDA},
+        "rocm": {HWBackend.ROCM},
+        "ppu": {HWBackend.CUDA},
+    }[hw]
     supported = [t for t in registrations if t.backend in requested]
     if not supported:
         if hw == "auto":
@@ -127,6 +139,16 @@ def plan_file_run(
         raise FileRunError(f"{test_file} is disabled: {registration.disabled}")
 
     timeout = file_timeout(registration.est_time, registration.labels, 1800)
+    if hw == "ppu":
+        if not test_file.startswith("tests/fast-gpu/") or registration.required_gpus != 1:
+            raise FileRunError("PPU reruns require a single-device tests/fast-gpu/ registration")
+        return {
+            "hw": "ppu",
+            "suite": "fast-ppu",
+            "num_gpus": "1",
+            "container_image": f"ghcr.io/{image}",
+            "timeout_seconds": str(timeout),
+        }
     if registration.backend is HWBackend.CUDA:
         num_gpus = registration.required_gpus
         runs_on = CUDA_SUITE_RUNS_ON.get(registration.suite)
