@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 API_ROOT = "https://api.github.com"
-REPOSITORY = "radixark/miles"
-REPOSITORY_ID = 1072725553
+REPOSITORY_IDS = {"radixark/miles": 1072725553, "flytiger-eco/miles-for-sail": 1391686195}
+REPOSITORY = os.environ.get("CI_COMMAND_REPOSITORY", "radixark/miles")
+REPOSITORY_ID = REPOSITORY_IDS[REPOSITORY]
 CLEAR_COMMAND = "clear-labels"
 RERUN_COMMAND = "rerun-failed-ci"
 RUN_FILE_COMMAND = "rerun-test"
@@ -41,7 +42,11 @@ COMMAND_MARKERS = (
 TEST_FILE_PATTERN = re.compile(
     r"tests/(?:e2e|fast|fast-gpu|ci)(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*/test_[A-Za-z0-9_][A-Za-z0-9_.-]*\.py"
 )
-RUN_FILE_COMMAND_PATTERN = re.compile(rf"/{RUN_FILE_COMMAND} +({TEST_FILE_PATTERN.pattern})")
+# At most one suffix: `--hw rocm`, `--hw ppu`, or a cluster backend from `tests/ci/hardware.py::CLUSTER_BACKENDS`
+# for a CUDA file. The resolver decides whether the file can run there.
+RUN_FILE_COMMAND_PATTERN = re.compile(
+    rf"/{RUN_FILE_COMMAND} +({TEST_FILE_PATTERN.pattern})(?: +--hw +(rocm|ppu)| +--cluster-backend +(kubernetes|ray))?"
+)
 # PR-body dependency pins, mirroring the exact patterns the pr-test.yml
 # resolve steps grep for; each match is forwarded as one dispatch input.
 PR_BODY_PINS = (
@@ -56,10 +61,21 @@ PR_BODY_PINS = (
         re.compile(r"#[0-9]+|[A-Za-z0-9_][A-Za-z0-9_./-]*"),
     ),
     (
+        "ci_megatron_bridge_pr",
+        re.compile(r"^ci-megatron-bridge-pr:\s+(\S+)", re.MULTILINE),
+        re.compile(r"#[0-9]+|[A-Za-z0-9_][A-Za-z0-9_./-]*"),
+    ),
+    (
         "ci_sglang_pr",
         re.compile(r"^ci-sglang-pr:\s+(\S+)", re.MULTILINE),
         re.compile(r"#[0-9]+|[A-Za-z0-9_][A-Za-z0-9_./-]*"),
     ),
+)
+# ROCm runs take their image from ci-rocm-image-tag:, as pr-test-rocm.yml does;
+# ci-image-tag: names a radixark/miles tag.
+ROCM_PR_BODY_PINS = (
+    ("ci_image_tag", re.compile(r"^ci-rocm-image-tag:\s+(\S+)", re.MULTILINE), PR_BODY_PINS[0][2]),
+    *PR_BODY_PINS[1:],
 )
 # Shapes a policy entry may take. Widening this does not widen what a comment
 # can add: `commands.add_label.allowed_labels` stays an exact default-deny
@@ -105,6 +121,8 @@ class RerunFailedCI(NamedTuple):
 
 class RunTestFile(NamedTuple):
     test_file: str
+    hw: str = "auto"
+    cluster_backend: str = "auto"
 
 
 class CommandSpec(NamedTuple):
@@ -275,11 +293,12 @@ def parse_command(body):
         return AddLabel(match.group(1))
     match = RUN_FILE_COMMAND_PATTERN.fullmatch(command)
     if match is not None:
-        return RunTestFile(match.group(1))
+        return RunTestFile(match.group(1), match.group(2) or "auto", match.group(3) or "auto")
     if any(marker in command for marker in COMMAND_MARKERS):
         raise CommentCommandError(
-            "comment must contain one exact /<label>, /rerun-test <test-file>, /clear-labels, "
-            "or /rerun-failed-ci command"
+            "comment must contain one exact /<label>, "
+            "/rerun-test <test-file> [--hw rocm | --hw ppu | --cluster-backend kubernetes | --cluster-backend ray], "
+            "/clear-labels, or /rerun-failed-ci command"
         )
     return None
 
@@ -304,7 +323,7 @@ def parse_event(event):
     if not isinstance(repository, dict):
         raise CommentCommandError("event repository is missing")
     if repository.get("id") != REPOSITORY_ID or repository.get("full_name") != REPOSITORY:
-        raise CommentCommandError("event repository does not match radixark/miles")
+        raise CommentCommandError(f"event repository does not match {REPOSITORY}")
 
     issue = event.get("issue")
     if not isinstance(issue, dict) or not isinstance(issue.get("pull_request"), dict):
@@ -330,7 +349,15 @@ def parse_event(event):
     if not isinstance(sender, dict) or sender.get("id") != actor_id:
         raise CommentCommandError("event sender does not match the comment author")
 
-    return pull_number, actor_id, actor_login, author_association, parse_command(comment.get("body"))
+    request = parse_command(comment.get("body"))
+    if isinstance(request, RunTestFile) and request.hw == "ppu" and REPOSITORY != "flytiger-eco/miles-for-sail":
+        raise CommentCommandError("PPU file runs are only available in miles-for-sail.")
+    if REPOSITORY == "flytiger-eco/miles-for-sail":
+        if isinstance(request, RunTestFile) and request.hw == "rocm":
+            raise CommentCommandError("ROCm file runs are disabled in miles-for-sail.")
+        if request is not None and not isinstance(request, RunTestFile):
+            raise CommentCommandError("Only /rerun-test is enabled in the miles-for-sail comment gateway.")
+    return pull_number, actor_id, actor_login, author_association, request
 
 
 class GitHubAPI:
@@ -529,7 +556,7 @@ def _validate_live_pull(pull, pull_number):
     if not isinstance(base_repository, dict):
         raise CommentCommandError("pull request base repository is missing")
     if base_repository.get("id") != REPOSITORY_ID or base_repository.get("full_name") != REPOSITORY:
-        raise CommentCommandError("pull request base repository does not match radixark/miles")
+        raise CommentCommandError(f"pull request base repository does not match {REPOSITORY}")
 
     head = pull.get("head")
     head_repository = head.get("repo") if isinstance(head, dict) else None
@@ -584,7 +611,9 @@ def resolve_policy(event, policy):
     spec = _command_spec(request)
     try:
         command_policy = policy["commands"][spec.policy_key]
-        group = policy["groups"][command_policy["group"]]
+        # The PPU cluster mounts shared storage. Both preflight and dispatch require live write access.
+        ppu = isinstance(request, RunTestFile) and request.hw == "ppu"
+        group = policy["groups"]["repo_write_access" if ppu else command_policy["group"]]
         allowed_permissions = group["repository_permissions"]
         allowed_user_ids = group["user_ids"] if spec.allows_user_ids else frozenset()
         allowed_author_associations = group["author_associations"]
@@ -906,25 +935,26 @@ def _handle_clear_labels(context, request):
     }
 
 
-def _pr_body_pins(body):
+def _pr_body_pins(body, table=PR_BODY_PINS):
     pins = {}
-    for input_name, body_pattern, value_pattern in PR_BODY_PINS:
+    for input_name, body_pattern, value_pattern in table:
         match = body_pattern.search(body)
         if match is None:
             continue
         value = match.group(1)
         if value_pattern.fullmatch(value) is None:
-            raise CommentCommandError(
-                f"PR body pin {input_name.replace('_', '-')} has an unsupported value: {value!r}"
-            )
+            directive = body_pattern.pattern.removeprefix("^").split(":", 1)[0]
+            raise CommentCommandError(f"PR body pin {directive} has an unsupported value: {value!r}")
         pins[input_name] = value
     return pins
 
 
 def _handle_run_test_file(context, request):
-    if type(request) is not RunTestFile:
+    if not isinstance(request, RunTestFile):
         raise CommentCommandError("rerun-test handler received the wrong request type")
     if context.head_repository_id != REPOSITORY_ID:
+        if request.hw == "ppu":
+            raise CommentCommandError("PPU file runs require a same-repository PR.")
         # A fork head is the normal shape of a non-write contributor's PR —
         # same-repository branches require write to push — so the policy tier
         # is the whole gate and fork adds no extra approval. The head identity
@@ -952,7 +982,11 @@ def _handle_run_test_file(context, request):
         "head_sha": context.head_sha,
         "test_file": request.test_file,
     }
-    inputs.update(_pr_body_pins(context.body))
+    if request.hw != "auto":
+        inputs["hw"] = request.hw
+    if request.cluster_backend != "auto":
+        inputs["cluster_backend"] = request.cluster_backend
+    inputs.update(_pr_body_pins(context.body, ROCM_PR_BODY_PINS if request.hw == "rocm" else PR_BODY_PINS))
     workflow_run_url = context.api.create_workflow_dispatch(
         RUN_FILE_WORKFLOW,
         RUN_FILE_WORKFLOW_REF,
@@ -987,7 +1021,7 @@ def _rerun_command_value(request):
 
 
 def _run_file_value(request):
-    if type(request) is not RunTestFile:
+    if not isinstance(request, RunTestFile):
         raise CommentCommandError("rerun-test audit received the wrong request type")
     return request.test_file
 
@@ -1174,6 +1208,8 @@ class FileRunStatus(NamedTuple):
     suite: str
     resolve_result: str
     execute_result: str
+    rocm_timeout: str = ""
+    hw: str = ""
 
 
 def _file_run_status_inputs(environ):
@@ -1192,15 +1228,23 @@ def _file_run_status_inputs(environ):
         "resolve": environ.get("FILE_RUN_RESOLVE_RESULT", ""),
         "cuda": environ.get("FILE_RUN_CUDA_RESULT", ""),
         "cpu": environ.get("FILE_RUN_CPU_RESULT", ""),
+        "rocm": environ.get("FILE_RUN_ROCM_RESULT", ""),
+        "ppu": environ.get("FILE_RUN_PPU_RESULT", ""),
     }
     for name, value in results.items():
         if value not in FILE_RUN_RESULTS:
             raise CommentCommandError(f"file run {name} result is invalid")
-    # Exactly one hardware job executes the file; the other is skipped by its
+    # Exactly one hardware job executes the file; the others are skipped by their
     # own `if`, so the executed result is the one that is not "skipped".
-    executed = [value for value in (results["cuda"], results["cpu"]) if value not in {"skipped", ""}]
+    executed = [name for name, result in results.items() if name != "resolve" and result not in {"skipped", ""}]
     if len(executed) > 1:
         raise CommentCommandError("file run reported two executing jobs")
+    hw = environ.get("FILE_RUN_HW", "")
+    if executed and hw and executed[0] != hw:
+        raise CommentCommandError("file run executed on the wrong hardware")
+    rocm_timeout = environ.get("FILE_RUN_ROCM_TIMEOUT", "")
+    if rocm_timeout and re.fullmatch(r"[0-9]+/[0-9]+", rocm_timeout) is None:
+        raise CommentCommandError("file run ROCm timeout result is invalid")
     comment_id = None
     if mode == "report":
         comment_id = _parse_positive_int(environ.get("FILE_RUN_COMMENT_ID"), "comment ID")
@@ -1212,7 +1256,9 @@ def _file_run_status_inputs(environ):
             run_id=run_id,
             suite=suite,
             resolve_result=results["resolve"],
-            execute_result=executed[0] if executed else "",
+            execute_result=results[executed[0]] if executed else "",
+            rocm_timeout=rocm_timeout,
+            hw=hw,
         ),
         comment_id,
     )
@@ -1229,12 +1275,19 @@ def _file_run_outcome(status):
     if status.resolve_result == "cancelled" or status.execute_result == "cancelled":
         return "cancelled", "The run was cancelled."
     if status.resolve_result != "success":
+        if status.rocm_timeout:
+            required, limit = status.rocm_timeout.split("/")
+            return "failed", f"The ROCm file needs {required} s but the Spur file budget is {limit} s after setup."
         return "failed", "The run never started: resolving the test file's execution plan failed."
     if status.execute_result == "success":
         return "passed", ""
     if status.execute_result == "failure":
         return "failed", "The execution job failed; inspect the workflow run for the failing step."
-    return "failed", "No execution job ran: the resolved plan selected neither the CUDA nor the CPU job."
+    if REPOSITORY == "flytiger-eco/miles-for-sail" and status.hw == "cuda":
+        return "unsupported", "GPU single-file reruns require --hw ppu for single-device fast GPU tests. No test ran."
+    if status.hw == "ppu":
+        return "unsupported", "No PPU execution job ran."
+    return "failed", "No CPU, CUDA, or ROCm execution job ran."
 
 
 def announce_file_run(api, status):
@@ -1257,7 +1310,7 @@ def announce_file_run(api, status):
 
 def report_file_run(api, status, comment_id):
     outcome, explanation = _file_run_outcome(status)
-    icon = {"passed": "✅", "failed": "❌", "cancelled": "⚪"}[outcome]
+    icon = {"passed": "✅", "failed": "❌", "cancelled": "⚪", "unsupported": "⚠️"}[outcome]
     run_url = f"https://github.com/{REPOSITORY}/actions/runs/{status.run_id}"
     elapsed = _format_duration(_run_elapsed(api, status.run_id, _utc_now()))
     where = f" on `{status.suite}`" if status.suite else ""
@@ -1267,6 +1320,9 @@ def report_file_run(api, status, comment_id):
     lines.append(_file_run_marker(status.run_id))
     body = "\n\n".join(lines)
     api.update_issue_comment(comment_id, body)
+    if outcome == "unsupported":
+        # Every execution job was skipped. Fail the workflow as well as notifying the requester.
+        raise CommentCommandError(explanation)
     return {
         "comment_id": comment_id,
         "decision": f"FILE_RUN_{outcome.upper()}",

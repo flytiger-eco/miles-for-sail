@@ -13,6 +13,8 @@ Every command arrives as an `issue_comment` event on a pull request. The gateway
 
 ## Access groups
 
+In `flytiger-eco/miles-for-sail`, the gateway binds the event to the downstream repository name and numeric ID and dispatches to its own default branch. Only the [supported single-file command](/developer/ci/01-label#manage-ci-from-pr-comments) reaches the access policy. It uses `prior_contributor_access`. The upstream label allowlist grants no additional commands here.
+
 `.github/workflows/policies/comment-command-access.json` is an exact, default-deny ACL: each command selects one access group, and a command entry cannot select a handler, token capability, workflow, API endpoint, or shell command. The policy holds three groups:
 
 | Group | Commands | Admits |

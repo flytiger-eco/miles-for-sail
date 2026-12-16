@@ -1,3 +1,8 @@
+import importlib.util
+import sys
+from pathlib import Path
+from types import ModuleType
+
 import pytest
 
 from miles import platforms
@@ -8,6 +13,35 @@ def test_an_unknown_accelerator_is_refused(monkeypatch):
     monkeypatch.setenv("MILES_ACCELERATOR", "TPU")
     with pytest.raises(ValueError, match="expected cuda, tpu or neuron"):
         platforms._select_platform()
+
+
+def test_sail_is_probed_behind_the_cuda_default(monkeypatch):
+    """SAIL runs on torch.cuda, so only the cuda-family probe can tell it apart from NVIDIA."""
+    monkeypatch.delenv("MILES_ACCELERATOR", raising=False)
+    monkeypatch.setattr(platforms, "_is_sail", lambda: True)
+    platform = platforms._select_platform()
+    assert type(platform).__name__ == "SailPlatform"
+    assert platform.device_type == "cuda"
+    monkeypatch.setattr(platforms, "_is_sail", lambda: False)
+    assert type(platforms._select_platform()) is platforms.Platform
+
+
+@pytest.mark.parametrize(
+    "has_device_node,cuda_available,device_name,expected",
+    [
+        pytest.param(True, True, "ZW-M890P", True, id="sail"),
+        pytest.param(False, True, "ZW-M890P", False, id="missing-device-node"),
+        pytest.param(True, False, "ZW-M890P", False, id="cuda-unavailable"),
+        pytest.param(True, True, "NVIDIA H200", False, id="missing-zw-name"),
+    ],
+)
+def test_is_sail_probes_the_device_node_and_zw_device_name(
+    monkeypatch, has_device_node, cuda_available, device_name, expected
+):
+    monkeypatch.setattr(platforms.os.path, "exists", lambda p: has_device_node and p == "/dev/alixpu")
+    monkeypatch.setattr(platforms.torch.cuda, "is_available", lambda: cuda_available)
+    monkeypatch.setattr(platforms.torch.cuda, "get_device_name", lambda: device_name)
+    assert platforms._is_sail() is expected
 
 
 def test_a_dynamic_helper_runs_eager_where_the_platform_compiles_static_shapes_only(monkeypatch):
@@ -21,3 +55,25 @@ def test_a_dynamic_helper_runs_eager_where_the_platform_compiles_static_shapes_o
 
     monkeypatch.setattr(platforms.current_platform, "dynamic_shapes", True)
     assert platforms.torch_compile(dynamic=True)(helper) is not helper
+
+
+def test_default_platform_spmd_safe_is_identity():
+    def fn(x):
+        return x
+
+    assert platforms.Platform().spmd_safe(fn) is fn
+
+
+def test_tpu_platform_exposes_non_colocated_capabilities(monkeypatch):
+    """TpuPlatform declares TPU Ray resources and supports ICI, tpu-sync, and disk-delta weight sync."""
+    monkeypatch.setitem(sys.modules, "torch_tpu", ModuleType("torch_tpu"))
+    spec = importlib.util.spec_from_file_location(
+        "_test_tpu_platform_caps", Path(platforms.__file__).with_name("tpu.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    tpu = module.TpuPlatform
+
+    assert platforms.Platform.ray_accelerator_resource == "GPU"
+    assert tpu.ray_accelerator_resource == "TPU"
+    assert tpu.weight_transfer_modes == frozenset({"ici", "tpu-sync", "disk-delta"})

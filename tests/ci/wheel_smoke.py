@@ -5,6 +5,7 @@ Run from outside the checkout, so ``miles`` is the wheel: ``python tests/ci/whee
 
 import importlib
 import importlib.util
+import os
 import sys
 import sysconfig
 from pathlib import Path
@@ -58,14 +59,15 @@ def main() -> None:
 
     _check_miles_is_installed()
     _load_entry_scripts(checkout)
-    for backend in BACKENDS:
+    backends = BACKENDS if os.environ.get("WHEEL_SMOKE_TORCHTITAN", "true") == "true" else ("fsdp",)
+    for backend in backends:
         importlib.import_module(f"miles.backends.{backend}_utils.actor")
         _parse_args(backend)
     for module in RUNTIME_MODULES:
         importlib.import_module(module)
     _check_chat_templates()
 
-    print(f"wheel smoke passed: {', '.join(BACKENDS)} without Megatron")
+    print(f"wheel smoke passed: {', '.join(backends)} without Megatron")
 
 
 if __name__ == "__main__":

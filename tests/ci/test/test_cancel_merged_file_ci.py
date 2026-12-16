@@ -81,6 +81,20 @@ def test_cancels_all_active_states_and_files_only_for_the_merged_pr():
     assert api.cancelled == [1, 2, 3, 4, 5]
 
 
+def test_ref_qualified_paths_still_require_the_exact_workflow_and_merged_pr():
+    path = ".github/workflows/run-ci-file.yml"
+    runs = [
+        file_run(1, path=f"{path}@main"),
+        file_run(2, path=f"{path}@refs/heads/ci/feature"),
+        file_run(3, path=f"{path}@main", pull=420),
+        file_run(4, path=f"{path}.bak@main"),
+        file_run(5, path=".github/workflows/pr-test.yml@main"),
+    ]
+    api = FakeAPI({"queued": runs})
+    assert HANDLER.cancel_merged_file_runs(EVENT, api) == [1, 2]
+    assert api.cancelled == [1, 2]
+
+
 def test_collects_all_pages_before_cancelling_and_deduplicates_state_transitions():
     runs = [file_run(i) for i in range(1, 102)]
     api = FakeAPI({"pending": runs, "in_progress": [file_run(1, status="in_progress")]})

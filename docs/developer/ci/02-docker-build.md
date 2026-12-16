@@ -12,7 +12,7 @@ GPU CI runs inside `radixark/miles`. This doc maps which Dockerfiles exist, the 
 | `docker/Dockerfile`      | `radixark/miles` (CUDA)  | `docker-build.yml`, `release-docker.yml` |
 | `docker/Dockerfile.rubin` | Vera Rubin (aarch64/SM107) | `docker-build.yml` (`rubin` manual variant) |
 | `docker/Dockerfile.tpu` | TPU v7x through torch_tpu (x86_64) | `docker-build.yml` (`tpu` variant, rolling `dev-tpu`) |
-| `docker/Dockerfile.sail` | SAIL platform (Zhenwu M890, x86_64) | [M890 image CI](#m890-image-ci) builds on PRs targeting `main` and pushes to `main`. |
+| `docker/Dockerfile.sail` | SAIL platform (Zhenwu-M890, x86_64) | [Zhenwu-M890 image CI](#zhenwu-m890-image-ci) builds on PRs targeting `main` and pushes to `main`. |
 | `docker/Dockerfile.rocm` | AMD ROCm (MI35x, MI30x) | `docker-build.yml` (`rocm*-mi35x`, `rocm10-mi30x` variants) |
 | `docker/Dockerfile.cu12` | Deprecated CUDA 12.9 (x86_64), unmaintained | Manual builds only |
 
@@ -47,7 +47,7 @@ The CUDA 13 defaults use `lmsysorg/sglang:v0.5.22` and the stable branch `sglang
 
 ## Build script
 
-`docker/build.py` builds and pushes the images. Select a build with `--variant` and a tag mode with `--image-tag {dev,latest,custom}`. The `VARIANTS` table owns each variant's platforms, Dockerfile, default build arguments and pinned repository. TPU and the ROCm PR variant pin `radixark/miles`. Rolling ROCm variants pin `rocm/sgl-dev`. CUDA, Rubin and SAIL accept `--image-repo`, which defaults to `radixark/miles` on Docker Hub. CUDA and Rubin CI pass `$GITHUB_REPOSITORY`, while [M890 image CI](#m890-image-ci) uses GHCR. Repeatable `--build-arg KEY=VALUE` options override the variant defaults.
+`docker/build.py` builds and pushes the images. Select a build with `--variant` and a tag mode with `--image-tag {dev,latest,custom}`. The `VARIANTS` table owns each variant's platforms, Dockerfile, default build arguments and pinned repository. TPU and the ROCm PR variant pin `radixark/miles`. Rolling ROCm variants pin `rocm/sgl-dev`. CUDA, Rubin and SAIL accept `--image-repo`, which defaults to `radixark/miles` on Docker Hub. CUDA and Rubin CI pass `$GITHUB_REPOSITORY`, while [Zhenwu-M890 image CI](#zhenwu-m890-image-ci) uses GHCR. Repeatable `--build-arg KEY=VALUE` options override the variant defaults.
 
 
 | `--variant`    | Default CLI tag (`--image-tag dev`) | Platforms                     | Notes                                          |
@@ -57,7 +57,7 @@ The CUDA 13 defaults use `lmsysorg/sglang:v0.5.22` and the stable branch `sglang
 | `cu13-aarch64` | `radixark/miles:dev`               | `linux/arm64`                 | arm64-only build of the same image             |
 | `rubin` | `radixark/miles:dev-rubin` | `linux/arm64` | Vera Rubin — `docker/Dockerfile.rubin` |
 | `tpu` | `radixark/miles:dev-tpu` | `linux/amd64` | TPU v7x (torch_tpu) — `docker/Dockerfile.tpu` |
-| `sail` | `radixark/miles:dev-sail` | `linux/amd64` | SAIL platform (Zhenwu M890) — `docker/Dockerfile.sail` |
+| `sail` | `radixark/miles:dev-sail` | `linux/amd64` | SAIL platform (Zhenwu-M890) — `docker/Dockerfile.sail` |
 | `rocm724-mi35x` | `rocm/sgl-dev:miles-rocm724-mi35x` | native                       | AMD MI35x (`gfx950`, ROCm 7.2.4) — `docker/Dockerfile.rocm` |
 | `rocm10-mi35x`  | `rocm/sgl-dev:miles-rocm10-mi35x`  | native                       | AMD MI35x (`gfx950`, ROCm 10, ROCm SDK as pip wheels) — `docker/Dockerfile.rocm` |
 | `rocm10-mi35x-pr` | PR CI custom tag: `radixark/miles:pr-<number>-rocm10-mi35x` | `linux/amd64` | Same ROCm recipe; PR CI passes the full tag from `image_inputs.pr_image` as `--custom-tag` |
@@ -98,13 +98,17 @@ TPU does not use this priority; see [TPU](/developer/ci/platforms/tpu#environmen
 
 **Image builds.** Each registered GPU platform checks for image changes only when the run selects its GPU tests or the PR carries `rebuild-ci-image`. If a PR changes an image's inputs relative to the base, CI reuses a matching PR image or builds a new one. Any required build must succeed before image selection and GPU execution. The sections below specify the build check and the [input mapping](#repository-input-mapping).
 
-## M890 image CI
+## Zhenwu-M890 image CI
 
 `ppu-docker-build.yml` checks every PR targeting `main` and every push to `main`. It builds on a GitHub-hosted x86 runner when any file under `docker/` changes or the [SAIL input hash](#repository-input-mapping) changes. The latter covers registered inputs outside `docker/`, including the root requirements, INT4 kernel sources and verifiers requirements.
 
 Same-repository PR builds publish `pr-<number>-sail` to `ghcr.io/<owner>/<repo>` (lowercase). Each successful rebuild updates that PR's tag. Fork PRs and PR runs triggered by Dependabot only build the image. A qualifying push to `main` publishes `dev-sail` and `dev-sail-<YYYYMMDDHHMM>`.
 
-The M890 image supports Megatron training with the base image's SAIL torch 2.13. TorchTitan requires torch 2.14 or newer. To build locally from the repository root, run:
+For eligible same-repository PRs, `ppu-docker-build.yml` calls `ppu-training.yml` when the training workflow, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-PPU training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-sail` digest.
+
+The job copies cached inputs from the NAS into a temporary directory, downloads missing files from pinned snapshots and caches them without replacing existing files. It runs `tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py` directly with the Hugging Face Hub offline.
+
+The Zhenwu-M890 image supports Megatron training with the base image's SAIL torch 2.13. TorchTitan requires torch 2.14 or newer. To build locally from the repository root, run:
 
 ```bash
 python docker/build.py --variant sail --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
@@ -177,7 +181,7 @@ This workflow owns the rolling `dev` / `latest` (CUDA) and `dev-tpu` / `latest-t
 
 - **`check-upstream`** (schedule / `simulate_schedule` only) — polls the inputs the image bakes: the HEAD SHA of sglang `sglang-miles` (`sgl-project/sglang`) and Megatron-LM `miles-main` (`radixark/Megatron-LM`) — the source branches it builds — plus a fingerprint of the selected `radixark/miles-wheels` rolling release, so a rebuilt sgl-router or other wheel also triggers a build (re-uploads to the same tag are caught by fingerprint, not commit SHA). It compares against the values cached from the last build and sets `should_build=true` if any moved. `miles` itself is intentionally not polled — that would rebuild far too often. The cron polls every 10 minutes (off the top of the hour), so an upstream move starts a build within about 30 minutes, and this check is what stops those polls from rebuilding an unchanged image, with one staleness bound: because the image also bakes a `miles` checkout, `should_build` is forced to `true` once the last triggered build is **12h** old, so `dev` never drifts more than half a day behind the `miles` repo even when sglang / Megatron / wheels are quiet. A lookup that still fails after three attempts, or returns a malformed value, fails that poll (the run goes red) without building or saving state, and the next poll retries, so a lookup that keeps failing shows up as red runs rather than silently stopping rebuilds. (The cache file's last line records the epoch of the last triggered build; it is only re-saved when a build fires.)
 - **`push-variants`** (push only) — compares `docker/image_inputs.py` hashes at the push's `before` commit and `HEAD` for the supported automatic variants, `cu13` and `tpu`. Only changed variants build; an empty selection skips the build job. A TPU-only change therefore never rebuilds the multi-arch cu13 image.
-- **`build-and-push`** (self-hosted `docker-build` runner) — one matrix job per variant (`cu13` and `tpu` on a schedule, the `push-variants` pick on a push, the picked one on a manual dispatch) calls `docker/build.py` to build + push, then conditionally points that variant's `latest` at its new `dev` and prunes its old timestamped tags. The TPU image pins its sglang-torchtpu, torch_tpu and torchtitan sources, so its only moving inputs are the baked miles checkout (bounded by the 12h rebuild) and the x86 wheels release (fingerprinted by `check-upstream`); it shares the cu13 gate.
+- **`build-and-push`** (self-hosted `docker-build` runner) — one matrix job per variant (`cu13` and `tpu` on a schedule, the `push-variants` pick on a push, the picked one on a manual dispatch) calls `docker/build.py` to build + push, then conditionally points that variant's `latest` at its new `dev` and prunes its old timestamped tags. It runs in the `publish` deployment environment on schedules and pushes, and in the reviewed `release` environment on a manual dispatch, so a manual build waits for a maintainer's approval and, once admins restrict `release`, cannot run from a feature branch. The TPU image pins its sglang-torchtpu, torch_tpu and torchtitan sources, so its only moving inputs are the baked miles checkout (bounded by the 12h rebuild) and the x86 wheels release (fingerprinted by `check-upstream`); it shares the cu13 gate.
 - **`notify-build-failure`** — when an automatic build (schedule or push) fails, posts one card to the Miles CI Lark group with the failed job and step (`lark_notify.py docker-build-failure`). A failed manual dispatch is not reported.
 
 `build-and-push` runs when `check-upstream` was skipped, or ran and reported `should_build=true`, and on a push only after `push-variants` succeeded. Automatic builds (schedule, push) share one concurrency group per variant, so each variant builds one at a time and at most one waits; a newer waiting build replaces an older one, and it still builds the newest heads because the Dockerfile clones them when the build starts. Manual dispatches stay outside that group.
@@ -200,7 +204,7 @@ For release-image preflight, see [Release a Version](/developer/ci/04-release).
 
 ### Tags & where it pushes
 
-The table shows the builder's default Docker Hub destinations for each tag mode. [M890 image CI](#m890-image-ci) overrides the SAIL repository with GHCR.
+The table shows the builder's default Docker Hub destinations for each tag mode. [Zhenwu-M890 image CI](#zhenwu-m890-image-ci) overrides the SAIL repository with GHCR.
 
 | variant(s) | `--image-tag dev` writes | `latest` mode writes |
 | --- | --- | --- |

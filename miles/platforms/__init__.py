@@ -6,6 +6,7 @@ Everything `torch.accelerator` covers (synchronize, empty_cache, memory stats, t
 
 import functools
 import os
+from collections.abc import Callable
 
 import torch
 
@@ -48,6 +49,8 @@ class Platform:
     titan_fp8_rowwise = False
     # --titan-params-on-device (host AdamW over device-resident params) is validated on this platform
     titan_params_on_device = False
+    # Ray cluster resource key advertising accelerator devices on worker nodes
+    ray_accelerator_resource = "GPU"
 
     def bind_device_before_process_group(self, local_rank: int) -> None:
         torch.cuda.set_device(f"cuda:{local_rank}")
@@ -67,10 +70,24 @@ class Platform:
         """Keep the compiler from fusing producer/consumer layouts across `tensor` where needed."""
         return tensor
 
+    def spmd_safe(self, fn: Callable) -> Callable:
+        """Lets the platform compile the collectives in `fn` with the code around them. Only for code that issues
+        the same ops, collectives and shapes on every rank."""
+        return fn
+
+
+def _is_sail() -> bool:
+    """SAIL is CUDA-like (torch.cuda, PCCL as "nccl"); the alixpu device node and a ZW device name identify it."""
+    return os.path.exists("/dev/alixpu") and torch.cuda.is_available() and "ZW" in torch.cuda.get_device_name()
+
 
 def _select_platform() -> Platform:
     device_type = os.environ.get("MILES_ACCELERATOR", "cuda")
     if device_type == "cuda":
+        if _is_sail():
+            from miles.platforms.sail import SailPlatform
+
+            return SailPlatform()
         return Platform()
     if device_type == "tpu":
         # imports torch_tpu, which CUDA processes never load

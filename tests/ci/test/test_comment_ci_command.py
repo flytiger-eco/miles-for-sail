@@ -1726,6 +1726,73 @@ def test_repository_writer_dispatches_a_file_run(permission):
     }
 
 
+def test_ppu_command_requires_sail_write_access_and_same_repository(monkeypatch):
+    path = "tests/fast-gpu/test_quantizer_ci.py"
+    body = f"/rerun-test {path} --hw ppu"
+    with pytest.raises(HANDLER.CommentCommandError, match="only available in miles-for-sail"):
+        HANDLER.parse_event(event(body=body))
+    with pytest.raises(HANDLER.CommentCommandError, match="one exact"):
+        HANDLER.parse_command(body + " --cluster-backend ray")
+
+    repo = "flytiger-eco/miles-for-sail"
+    repo_id = HANDLER.REPOSITORY_IDS[repo]
+    monkeypatch.setattr(HANDLER, "REPOSITORY", repo)
+    monkeypatch.setattr(HANDLER, "REPOSITORY_ID", repo_id)
+    request = event(body=body, author_association="CONTRIBUTOR")
+    for handle in (HANDLER.authorize_policy, HANDLER.process_event):
+        api = FakeAPI(pull(head_repository_id=repo_id), permission="read")
+        with pytest.raises(HANDLER.CommentCommandError, match="not authorized"):
+            handle(request, policy(), api)
+        assert not api.dispatch_calls
+
+    api = FakeAPI(pull(head_repository_id=12345), permission="admin")
+    with pytest.raises(HANDLER.CommentCommandError, match="same-repository"):
+        HANDLER.process_event(request, policy(), api)
+    assert not api.dispatch_calls
+
+    api = FakeAPI(pull(head_repository_id=repo_id), permission="write")
+    HANDLER.authorize_policy(request, policy(), api)
+    HANDLER.process_event(request, policy(), api)
+    assert api.dispatch_calls == [
+        ("run-ci-file.yml", "main", {"pull_number": "123", "head_sha": HEAD_SHA, "test_file": path, "hw": "ppu"})
+    ]
+
+
+def test_sail_file_command_dispatches_cpu_and_rejects_rocm(monkeypatch):
+    repository = "flytiger-eco/miles-for-sail"
+    repo_id = HANDLER.REPOSITORY_IDS[repository]
+    monkeypatch.setattr(HANDLER, "REPOSITORY", repository)
+    monkeypatch.setattr(HANDLER, "REPOSITORY_ID", repo_id)
+    path = "tests/fast/test_training_images.py"
+    api = FakeAPI(pull(head_repository_id=repo_id), permission="write")
+    HANDLER.process_event(event(body=f"/rerun-test {path}"), policy(), api)
+    assert api.dispatch_calls == [
+        ("run-ci-file.yml", "main", {"pull_number": "123", "head_sha": HEAD_SHA, "test_file": path})
+    ]
+
+    api = FakeAPI(pull(head_repository_id=repo_id), permission="write")
+    with pytest.raises(HANDLER.CommentCommandError, match="ROCm file runs are disabled"):
+        HANDLER.process_event(event(body=f"/rerun-test {path} --hw rocm"), policy(), api)
+    assert not api.calls
+
+    forged = event(body=f"/rerun-test {path}")
+    forged["repository"]["id"] = HANDLER.REPOSITORY_IDS["radixark/miles"]
+    with pytest.raises(HANDLER.CommentCommandError, match="event repository does not match"):
+        HANDLER.process_event(forged, policy(), api)
+    assert not api.calls
+
+
+@pytest.mark.parametrize("command", ["/run-ci-image", "/clear-labels", "/rerun-failed-ci"])
+def test_sail_rejects_other_commands_before_authorization(monkeypatch, command):
+    repository = "flytiger-eco/miles-for-sail"
+    monkeypatch.setattr(HANDLER, "REPOSITORY", repository)
+    monkeypatch.setattr(HANDLER, "REPOSITORY_ID", HANDLER.REPOSITORY_IDS[repository])
+    api = FakeAPI(pull(), permission="write")
+    with pytest.raises(HANDLER.CommentCommandError, match="Only /rerun-test is enabled"):
+        HANDLER.process_event(event(body=command), policy(), api)
+    assert not api.calls
+
+
 def test_rocm_file_command_dispatches_the_requested_backend():
     api = FakeAPI(pull(), permission="write")
     HANDLER.process_event(event(body=f"{RUN_FILE_BODY} --hw rocm"), policy(), api)
@@ -2429,6 +2496,41 @@ def test_report_consumes_rocm_result(monkeypatch, rocm_result, decision):
     result = HANDLER.report_file_run(api, status, EXISTING_COMMENT_ID)
     assert result["decision"] == decision
     assert "stage-c-2-gpu-mi350" in api.update_calls[0][1]
+
+
+@pytest.mark.parametrize("result, outcome", [("success", "passed"), ("failure", "failed"), ("cancelled", "cancelled")])
+def test_ppu_file_report_uses_the_ppu_job(result, outcome):
+    env = file_run_env(
+        "report",
+        FILE_RUN_HW="ppu",
+        FILE_RUN_SUITE="fast-ppu",
+        FILE_RUN_CUDA_RESULT="skipped",
+        FILE_RUN_PPU_RESULT=result,
+    )
+    _, status, comment_id = HANDLER._file_run_status_inputs(env)
+    api = FakeAPI(pull())
+    HANDLER.report_file_run(api, status, comment_id)
+    assert f"**{outcome}** on `fast-ppu`" in api.update_calls[0][1]
+    env.update(FILE_RUN_CUDA_RESULT="success", FILE_RUN_PPU_RESULT="skipped")
+    with pytest.raises(HANDLER.CommentCommandError, match="wrong hardware"):
+        HANDLER._file_run_status_inputs(env)
+
+
+def test_sail_gpu_file_run_explains_skipped_execution_and_fails_the_workflow(monkeypatch, capsys):
+    monkeypatch.setattr(HANDLER, "REPOSITORY", "flytiger-eco/miles-for-sail")
+    api = FakeAPI(pull())
+    monkeypatch.setattr(HANDLER, "GitHubAPI", lambda _token: api)
+    monkeypatch.setattr(HANDLER, "_utc_now", lambda: REPORT_NOW)
+    monkeypatch.setenv("CI_COMMAND_API_TOKEN", "status-token")
+    for key, value in file_run_env("report", FILE_RUN_HW="cuda", FILE_RUN_CUDA_RESULT="skipped").items():
+        monkeypatch.setenv(key, value)
+
+    assert HANDLER.main() == 1
+    comment_id, body = api.update_calls[0]
+    assert comment_id == EXISTING_COMMENT_ID
+    assert "**unsupported**" in body
+    assert "--hw ppu" in body and "No test ran" in body
+    assert "::error::GPU single-file reruns" in capsys.readouterr().out
 
 
 def test_report_explains_rocm_timeout_rejection(monkeypatch):

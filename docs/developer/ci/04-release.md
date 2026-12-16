@@ -115,7 +115,9 @@ If the automatic Docker dispatch must be retried, keep its two manual inputs pai
 gh workflow run release-docker.yml -f version="${EXACT_VERSION}" -f ref="v${EXACT_VERSION}"
 ```
 
-The current manual interface does not cross-check `version` against `ref`; a mismatch could publish one ref's source under another official version tag.
+The workflow refuses any `ref` other than `v${EXACT_VERSION}`, so one ref's source cannot be published under another version's tag.
+
+The release jobs (`release-tag`, `release-branch-cut`, `release-wheel` publish, `release-docker`, `bot-cherry-pick`) run in the `release` deployment environment. Once admins restrict it to `main`, `release/*` and tag `v*` and add required reviewers, each of these runs waits for a maintainer's approval in the Actions UI. A tagged release asks three times: for the tag, the Docker build and the wheel publish.
 
 ## 6. Verify the published wheel
 
@@ -137,3 +139,14 @@ A published file is never replaced, since installs pin its hash, so a retry only
 ```bash
 gh workflow run release-wheel.yml --ref "v${EXACT_VERSION}"
 ```
+
+## Zhenwu-M890 prerelease images in miles-for-sail
+
+In the Actions tab of `flytiger-eco/miles-for-sail`, select **Promote Zhenwu-M890 dev image**, choose **Run workflow** on `main`, and enter the source GHCR tag and prerelease version. Use `dev-sail-YYYYMMDDHHMM` (UTC) to select a particular build, or `dev-sail` to select the rolling tag at execution time. The version takes the form `X.Y.Z+vA.B.C-rc.N` and also accepts `pre.N`, `alpha.N` and `beta.N` suffixes.
+
+```bash
+gh workflow run release-sail.yml --repo flytiger-eco/miles-for-sail --ref main \
+  -f source_tag=dev-sail-202612140656 -f prerelease_version=0.1.2+v0.1.0-rc.1
+```
+
+This example creates the GHCR tag `ghcr.io/flytiger-eco/miles-for-sail:0.1.2-v0.1.0-rc.1-sail`. The workflow copies the selected manifest by digest and verifies that the version tag resolves to the same digest. A retry accepts an existing tag only if its digest matches. The Actions summary includes the digest-pinned pull command. This operation publishes only a container tag.

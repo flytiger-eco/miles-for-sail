@@ -1,0 +1,73 @@
+name: Zhenwu-M890 smoke
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ppu-m890-smoke.yml'
+      - '.github/scripts/ppu/smoke_m890.py'
+      - 'miles/platforms/**'
+      - 'miles/utils/mxfp4.py'
+      - 'miles/backends/megatron_utils/megatron_to_hf/processors/quantizer_compressed_tensors.py'
+      - 'tests/fast-gpu/test_quantizer_ci.py'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    # Keep fork code off the cluster and its shared storage.
+    if: >-
+      github.repository == 'flytiger-eco/miles-for-sail' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: read
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Resolve dev-sail by digest to avoid a stale node cache
+        id: resolve
+        shell: bash
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          digest=$(docker buildx imagetools inspect "$repo:dev-sail" --raw | sha256sum | cut -d' ' -f1)
+          echo "ref=$repo@sha256:$digest" >> "$GITHUB_OUTPUT"
+          echo "dev-sail = $repo@sha256:$digest"
+
+  smoke:
+    needs: image
+    runs-on: k8s-runner-group-cpu-flytiger
+    container: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Zhenwu-M890, NAS and MXFP4 on one PPU
+        uses: flytiger-eco/shared-workflows/cluster-task@66338b3ca51e5042e46be4a0de1d9a5528eeb7ae
+        with:
+          namespace: ppu-sched
+          node_selector: board-type=ZW-M890P
+          nnodes: 0
+          nproc_per_node: 1
+          image: ${{ needs.image.outputs.ref }}
+          timeout_minutes: 30
+          # cluster-task extracts this checkout from /wl_nas into $SOURCE_DIR.
+          command: |
+            set -euo pipefail
+            cd "$SOURCE_DIR"
+            export PYTHONPATH="$PWD:${PYTHONPATH:-}"
+            echo "Testing ${{ github.sha }} on ${NODE_NAME:-unknown}"
+            python3 -u .github/scripts/ppu/smoke_m890.py ${{ github.run_id }}-${{ github.run_attempt }}
