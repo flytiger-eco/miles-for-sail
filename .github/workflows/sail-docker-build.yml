@@ -32,7 +32,7 @@ jobs:
             # The checkout is the test merge commit. Its first parent is the PR base.
             base=HEAD^1
             if ! git diff --quiet "$base" HEAD -- \
-              .github/workflows/ppu-training.yml \
+              .github/workflows/sail-training.yml \
               scripts/models/qwen2.5-0.5B.py tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py \
               docker/sail_patch/; then
               echo "train=true" >> "$GITHUB_OUTPUT"
@@ -123,8 +123,8 @@ jobs:
     permissions:
       contents: read
       packages: read
-    uses: ./.github/workflows/ppu-training.yml
+    uses: ./.github/workflows/sail-training.yml
     with:
       image_tag: ${{ needs.build.result == 'success' && format('pr-{0}-sail', github.event.pull_request.number) || 'dev-sail' }}
     secrets:
-      PPU_UT_ROOT: ${{ secrets.PPU_UT_ROOT }}
+      SAIL_UT_ROOT: ${{ secrets.SAIL_UT_ROOT }}

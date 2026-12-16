@@ -100,11 +100,11 @@ TPU does not use this priority; see [TPU](/developer/ci/platforms/tpu#environmen
 
 ## Zhenwu-M890 image CI
 
-`ppu-docker-build.yml` checks every PR targeting `main` and every push to `main`. It builds on a GitHub-hosted x86 runner when any file under `docker/` changes or the [SAIL input hash](#repository-input-mapping) changes. The latter covers registered inputs outside `docker/`, including the root requirements, INT4 kernel sources and verifiers requirements.
+`sail-docker-build.yml` checks every PR targeting `main` and every push to `main`. It builds on a GitHub-hosted x86 runner when any file under `docker/` changes or the [SAIL input hash](#repository-input-mapping) changes. The latter covers registered inputs outside `docker/`, including the root requirements, INT4 kernel sources and verifiers requirements.
 
 Same-repository PR builds publish `pr-<number>-sail` to `ghcr.io/<owner>/<repo>` (lowercase). Each successful rebuild updates that PR's tag. Fork PRs and PR runs triggered by Dependabot only build the image. A qualifying push to `main` publishes `dev-sail` and `dev-sail-<YYYYMMDDHHMM>`.
 
-For eligible same-repository PRs, `ppu-docker-build.yml` calls `ppu-training.yml` when the training workflow, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-PPU training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-sail` digest.
+For eligible same-repository PRs, `sail-docker-build.yml` calls `sail-training.yml` when the training workflow, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-device SAIL training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-sail` digest.
 
 The job copies cached inputs from the NAS into a temporary directory, downloads missing files from pinned snapshots and caches them without replacing existing files. It runs `tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py` directly with the Hugging Face Hub offline.
 

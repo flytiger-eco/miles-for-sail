@@ -1,4 +1,4 @@
-name: PPU two-card training
+name: SAIL two-card training
 
 on:
   workflow_call:
@@ -7,7 +7,7 @@ on:
         type: string
         required: true
     secrets:
-      PPU_UT_ROOT:
+      SAIL_UT_ROOT:
         required: true
   workflow_dispatch:
 
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Train Qwen2.5-0.5B-Instruct on GSM8K with two PPUs
+      - name: Train Qwen2.5-0.5B-Instruct on GSM8K with two SAIL devices
         uses: flytiger-eco/shared-workflows/cluster-task@66338b3ca51e5042e46be4a0de1d9a5528eeb7ae
         with:
           namespace: ppu-sched
@@ -65,7 +65,7 @@ jobs:
           nproc_per_node: 2
           image: ${{ needs.image.outputs.ref }}
           timeout_minutes: 60
-          extra_env: PPU_UT_ROOT=${{ secrets.PPU_UT_ROOT }}
+          extra_env: SAIL_UT_ROOT=${{ secrets.SAIL_UT_ROOT }}
           command: |
             set -euo pipefail
             cd "$SOURCE_DIR"
@@ -78,9 +78,9 @@ jobs:
 
             # Stage only the inputs. Keep the shared NAS path out of the test's logs.
             mountpoint -q /mnt/wl_nas && [[ /mnt/wl_nas -ef /wl_nas ]] || { echo "Missing NAS mount"; exit 1; }
-            root=$(realpath -m "${PPU_UT_ROOT:?}")
-            unset PPU_UT_ROOT
-            [[ $root == /mnt/wl_nas/* ]] || { echo "Invalid PPU_UT_ROOT"; exit 1; }
+            root=$(realpath -m "${SAIL_UT_ROOT:?}")
+            unset SAIL_UT_ROOT
+            [[ $root == /mnt/wl_nas/* ]] || { echo "Invalid SAIL_UT_ROOT"; exit 1; }
             mkdir -p "$root"
             work=$(mktemp -d)
             trap 'rm -rf -- "$work"' EXIT
@@ -113,5 +113,5 @@ jobs:
               config.json generation_config.json merges.txt model.safetensors tokenizer.json tokenizer_config.json vocab.json
             stage_inputs dataset zhuzilin/gsm8k 0cbd9f31d91ac21a7613dcbc7fef992adac459ae train.parquet test.parquet
 
-            echo "Testing ${{ github.sha }} on two PPUs"
+            echo "Testing ${{ github.sha }} on two SAIL devices"
             python3 -u tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py
