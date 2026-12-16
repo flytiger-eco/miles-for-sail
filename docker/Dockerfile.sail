@@ -46,8 +46,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends rsync && \
 # Same source as upstream main: sgl-project/sglang sglang-miles.
 # radix_transfer_plugins ships with it. This commit already carries the initial
 # in-tree SAIL platform (upstream PR #43826: platforms/sail.py, is_sail,
-# sailify). Keep the remaining compatibility patches local to this image.
-# Pins before SGLang #48942 already use standard math in the kernel itself.
+# sailify). Pins before SGLang #48942 lack the shared activation header.
+# Skip the backport if both changes from SGLang #47588 are already present.
 RUN set -eu; \
     git init /sgl-workspace/sglang; \
     cd /sgl-workspace/sglang; \
@@ -61,7 +61,13 @@ RUN set -eu; \
     fi; \
     git apply /tmp/sglang-patches/sglang_dual_gemm_sail_guard.patch; \
     if [ -f python/sglang/kernels/jit/include/sgl_kernel/activation.cuh ]; then \
-      git apply /tmp/sglang-patches/sglang_activation_sail_math.patch; \
+      patch=/tmp/sglang-patches/sglang_activation_sail_math.patch; \
+      if git apply --reverse --check "$patch" 2>/dev/null; then \
+        echo "SGLang already has the SAIL activation math fix"; \
+      else \
+        git apply --check "$patch"; \
+        git apply "$patch"; \
+      fi; \
     fi
 
 RUN set -eu; \
