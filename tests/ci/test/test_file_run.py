@@ -91,6 +91,69 @@ def _make(
     )
 
 
+def test_ppu_plan_reuses_only_the_single_device_gpu_registration():
+    path = "tests/fast-gpu/test_quantizer_ci.py"
+    gpu = replace(_make(path, suite="stage-b-2-gpu-h200"), num_gpus=1)
+    repo = "flytiger-eco/miles-for-sail"
+    plan = plan_file_run([gpu, _make(path, backend=HWBackend.ROCM)], path, "dev-sail", hw="ppu", image_repo=repo)
+    assert plan == {
+        "hw": "ppu",
+        "num_gpus": "1",
+        "suite": "fast-ppu",
+        "container_image": f"ghcr.io/{repo}:dev-sail",
+        "timeout_seconds": "1800",
+    }
+    for invalid in (
+        replace(gpu, disabled="broken"),
+        replace(gpu, backend=HWBackend.CPU),
+        replace(gpu, backend=HWBackend.ROCM),
+        replace(gpu, num_gpus=2),
+        replace(gpu, filename="tests/e2e/test_a.py"),
+    ):
+        with pytest.raises(FileRunError):
+            plan_file_run([invalid], invalid.filename, "dev-sail", hw="ppu", image_repo=repo)
+    with pytest.raises(FileRunError, match="only available"):
+        plan_file_run([gpu], path, "dev-sail", hw="ppu")
+    with pytest.raises(FileRunError, match="dev-sail"):
+        plan_file_run([gpu], path, "dev", hw="ppu", image_repo=repo)
+    with pytest.raises(FileRunError, match="cluster-backend"):
+        plan_file_run([gpu], path, "dev-sail", hw="ppu", cluster_backend="ray", image_repo=repo)
+
+
+@pytest.mark.parametrize("scenario", ["valid", "fork", "closed", "stale", "dependency-pin", "upstream"])
+def test_ppu_dispatch_checks_the_live_pull_before_checkout(tmp_path, scenario):
+    root = Path(__file__).resolve().parents[3]
+    jobs = yaml.safe_load((root / ".github/workflows/run-ci-file.yml").read_text())["jobs"]
+    check = next(step for step in jobs["resolve-file-run"]["steps"] if step.get("id") == "head-repo")
+    pull = {
+        "state": "closed" if scenario == "closed" else "open",
+        "head": {"repo": {"id": 2 if scenario == "fork" else 1}, "sha": "a" * 40},
+        "base": {"repo": {"id": 1}},
+    }
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\necho "$PULL"\n')
+    gh.chmod(0o755)
+    output = tmp_path / "output"
+    env = dict(
+        os.environ,
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        GITHUB_OUTPUT=str(output),
+        GITHUB_REPOSITORY="radixark/miles" if scenario == "upstream" else "flytiger-eco/miles-for-sail",
+        CI_HW="ppu",
+        HEAD_SHA="b" * 40 if scenario == "stale" else "a" * 40,
+        HAS_PINS=str(scenario == "dependency-pin").lower(),
+        PULL_NUMBER="123",
+        PULL=json.dumps(pull),
+    )
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", check["run"]], env=env)
+    if scenario == "valid":
+        assert result.returncode == 0
+        assert output.read_text().strip() == "head_is_fork=false"
+    else:
+        assert result.returncode != 0
+        assert not output.exists()
+
+
 def test_every_cuda_suite_has_a_runner_mapping():
     assert set(CUDA_SUITE_RUNS_ON) == set(CI_SUITES[HWBackend.CUDA])
 
@@ -542,8 +605,8 @@ def test_target_workflow_keeps_orchestration_trusted_and_checks_out_exact_head()
     assert "permissions:\n  contents: read" in workflow
     assert "name: Rerun Test" in workflow
     assert 'run-name: "/rerun-test ' in workflow
-    assert workflow.count("actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683") == 4
-    assert workflow.count("ref: ${{ inputs.head_sha }}") == 5
+    assert workflow.count("actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683") == 5
+    assert workflow.count("ref: ${{ inputs.head_sha }}") == 6
     assert workflow.count("plan_already_resolved: true") == 4
     assert "path: pr-source" in workflow
     assert "CI_SOURCE_ROOT: ${{ github.workspace }}/pr-source" in workflow
@@ -588,9 +651,21 @@ def test_target_workflow_keeps_orchestration_trusted_and_checks_out_exact_head()
     report_job = workflow.split("  report-file-run:", 1)[1]
     assert "actions: read" in report_job
     assert (
-        "needs: [announce-file-run, resolve-file-run, run-cuda-file, run-k8s-file, run-cpu-file, run-rocm-file]"
+        "needs: [announce-file-run, resolve-file-run, run-cuda-file, run-k8s-file, run-cpu-file, run-rocm-file, run-ppu-file]"
         in report_job
     )
+    assert "FILE_RUN_PPU_RESULT: ${{ needs.run-ppu-file.result }}" in report_job
+    config = yaml.safe_load(workflow)
+    assert config[True]["workflow_dispatch"]["inputs"]["hw"]["options"] == ["auto", "rocm", "ppu"]
+    ppu = config["jobs"]["run-ppu-file"]
+    assert "outputs.hw == 'ppu'" in ppu["if"] and "outputs.head_is_fork == 'false'" in ppu["if"]
+    assert ppu["runs-on"] == "k8s-runner-group-cpu-flytiger"
+    assert ppu["permissions"] == {"contents": "read"}
+    checkout, task = ppu["steps"]
+    assert checkout["with"] == {"ref": "${{ inputs.head_sha }}", "persist-credentials": False}
+    assert task["with"]["node_selector"] == "board-type=ZW-M890P"
+    assert task["with"]["image"] == "${{ needs.resolve-file-run.outputs.ppu_image }}"
+    assert "python3 -m pytest" in task["with"]["command"] and "'${{ inputs.test_file }}'" in task["with"]["command"]
     assert "FILE_RUN_ROCM_RESULT: ${{ needs.run-rocm-file.result }}" in report_job
     rocm_job = workflow.split("  run-rocm-file:", 1)[1].split("  run-cpu-file:", 1)[0]
     assert "uses: ./.github/workflows/_run-ci-rocm.yml" in rocm_job
@@ -615,8 +690,10 @@ def test_target_workflow_keeps_orchestration_trusted_and_checks_out_exact_head()
     k8s_job = cuda_job.split("  run-k8s-file:", 1)[1]
     assert "needs.resolve-file-run.outputs.executor == 'k8s-workbench'" in k8s_job
     assert "cluster_backend: ${{ needs.resolve-file-run.outputs.cluster_backend }}" in k8s_job
-    assert workflow.count("timeout --signal=TERM --kill-after=30s") == 1
-    assert workflow.count("'${{ needs.resolve-file-run.outputs.timeout_seconds }}s'") == 1
+    cpu_command = yaml.safe_load(workflow)["jobs"]["run-cpu-file"]["with"]["execute_command"]
+    for command in (cpu_command, task["with"]["command"]):
+        assert "timeout --signal=TERM --kill-after=30s" in command
+        assert "'${{ needs.resolve-file-run.outputs.timeout_seconds }}s'" in command
     for reusable in (gpu_workflow, cpu_workflow):
         assert "plan_already_resolved:" in reusable
         assert "if: ${{ !inputs.plan_already_resolved }}" in reusable

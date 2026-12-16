@@ -67,7 +67,15 @@ Each generation keeps its own performance baseline, keyed on the stage that exec
 
 ## Manage CI from PR comments
 
-In `flytiger-eco/miles-for-sail`, the gateway checks the syntax of `/rerun-test <test-file>` and the caller's permissions before dispatch. The workflow then reads the test registration from the PR head to determine the hardware. Only registered CPU files can execute. For a CUDA file, the workflow updates the PR comment to explain that Zhenwu-M890 single-file runs are unavailable and fails the run. The gateway rejects `--hw rocm`, label commands, `/clear-labels` and `/rerun-failed-ci` before dispatch. The full command set below applies to `radixark/miles`.
+In `flytiger-eco/miles-for-sail`, use `/rerun-test <test-file>` for registered CPU tests. To run a single-device `tests/fast-gpu/` file on the PPU cluster, post the following comment on an open PR from the same repository.
+
+```text
+/rerun-test tests/fast-gpu/test_quantizer_ci.py --hw ppu
+```
+
+PPU runs require write or admin permission. The workflow checks the current PR head, reads the device count from the enabled GPU registration and runs the full file with pytest. It fails if all cases skip. The image defaults to `dev-sail`. A `ci-image-tag` pin can select `dev-sail-YYYYMMDDHHMM`. Dependency overrides, cluster backend overrides, multi-device files and E2E tests are unsupported for PPU reruns.
+
+The gateway rejects `--hw rocm`, label commands, `/clear-labels` and `/rerun-failed-ci` before dispatch. The full command set below applies to `radixark/miles`.
 
 The PR-comment entrypoint is a command gateway rather than a label handler. Each recognized comment becomes a typed request, and a code-defined static registry selects its fixed handler, policy key, and token capability. The JSON policy controls only access groups and per-command resource allowlists. The registry implements exact-label additions plus `/clear-labels`, `/rerun-failed-ci`, and `/rerun-test`.
 
