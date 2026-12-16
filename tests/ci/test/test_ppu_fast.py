@@ -1,0 +1,100 @@
+"""Guard the mapping from PR Test policy to fast PPU jobs."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.ci import ppu_fast
+from tests.ci.ci_register import CIRegistry, HWBackend, register_cpu_ci
+
+register_cpu_ci(est_time=1, suite="stage-a-cpu", labels=[])
+
+
+def _test(path, labels, *, devices=1, **kwargs):
+    return CIRegistry(
+        backend=HWBackend.CUDA,
+        filename=path,
+        est_time=10,
+        suite="stage-b-2-gpu-h200",
+        hardware=["hopper", "blackwell"],
+        labels=labels,
+        num_gpus=devices,
+        **kwargs,
+    )
+
+
+def test_same_pr_policy_selects_fast_files_once_and_preserves_device_count():
+    fast = _test("tests/fast-gpu/test_one.py", ["precision", "fsdp"])
+    pair = _test("tests/fast-gpu/test_two.py", ["fsdp"], devices=2)
+    nightly = _test("tests/fast-gpu/test_night.py", ["precision"], nightly=True)
+    registrations = [
+        fast,
+        pair,
+        nightly,
+        _test("tests/fast-gpu/test_disabled.py", ["precision"], disabled="not supported"),
+        _test("tests/e2e/test_other.py", ["precision"]),
+    ]
+    select = ppu_fast.select_files
+    assert select(registrations, "regular", [], []) == {}
+    assert select(registrations, "regular", ["run-ci-precision"], []) == {1: [fast]}
+    assert select(registrations, "regular", ["run-ci-precision"], [fast.suite]) == {}
+    for labels in (["run-ci-fsdp", "run-ci-precision"], ["run-ci-image"], ["run-ci-all"]):
+        assert select(registrations, "regular", labels, []) == {1: [fast], 2: [pair]}
+    assert select(registrations, "nightly", ["nightly"], []) == {1: [fast, nightly], 2: [pair]}
+
+
+@pytest.mark.parametrize(
+    "xml,code,status",
+    [
+        ("<testcase/>", 0, "passed"),
+        ("<testcase><skipped/></testcase>", 0, "skipped"),
+        ("<testcase/><testcase><skipped/></testcase>", 0, "passed"),
+        ("<testcase><failure/></testcase>", 1, "failed"),
+        ("<testcase/>", 124, "failed"),
+        ("", 0, "failed"),
+        ("<testcase>", 1, "failed"),
+    ],
+)
+def test_file_result_requires_a_real_pass(tmp_path, monkeypatch, capsys, xml, code, status):
+    path = tmp_path / "test_example.py"
+    path.write_text("def test_works(): pass")
+    report = tmp_path / "report.xml"
+    report.write_text(f"<testsuite>{xml}</testsuite>")
+
+    def run(cmd):
+        assert cmd[4:6] == ["-m", "pytest"] and cmd[-1] == str(path)
+        return ppu_fast.subprocess.CompletedProcess(cmd, code)
+
+    monkeypatch.setattr(ppu_fast.subprocess, "run", run)
+    assert ppu_fast.run_file(_test(str(path), ["precision"]), report) == (status == "passed")
+    assert json.loads(capsys.readouterr().out.split("PPU_RESULT ")[1])["status"] == status
+
+
+def test_torchrun_bootstrap_executes_as_a_script(tmp_path, monkeypatch):
+    path = tmp_path / "test_dist.py"
+    path.write_text("if __name__ == '__main__':\n    os.execvp('torchrun', ['torchrun', __file__])")
+
+    def run(cmd):
+        assert cmd[3:] == [sys.executable, str(path)]
+        return ppu_fast.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(ppu_fast.subprocess, "run", run)
+    assert ppu_fast.run_file(_test(str(path), ["precision"]), tmp_path / "unused.xml")
+
+
+def test_ppu_only_runs_for_same_repository_prs_after_the_cpu_gate():
+    workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
+    caller = yaml.safe_load((workflows / "pr-test.yml").read_text())["jobs"]["ppu-fast"]
+    assert "github.event_name == 'pull_request'" in caller["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in caller["if"]
+    assert "needs.stage-a-cpu.result == 'success'" in caller["if"]
+    assert "needs.resolve-ci-policy.outputs.bypass_fastfail" in caller["if"]
+    for key in ("raw_labels", "cadence", "skipped_stages"):
+        assert f"needs.resolve-ci-policy.outputs.{key}" in caller["with"][key]
+    jobs = yaml.safe_load((workflows / "_run-ppu-fast.yml").read_text())["jobs"]
+    assert "github.repository == 'flytiger-eco/miles-for-sail'" in jobs["plan"]["if"]
+    assert jobs["run"]["strategy"]["fail-fast"] is False
+    assert jobs["run"]["steps"][-1]["with"]["nproc_per_node"] == "${{ matrix.devices }}"

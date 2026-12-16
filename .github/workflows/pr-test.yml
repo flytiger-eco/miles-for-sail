@@ -227,6 +227,26 @@ jobs:
           echo "container_image=${GITHUB_REPOSITORY}:${CI_IMAGE_TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved CI image: ${GITHUB_REPOSITORY}:${CI_IMAGE_TAG}"
 
+  ppu-fast:
+    needs: [resolve-ci-policy, stage-a-cpu]
+    if: |
+      always() && !cancelled() &&
+      github.repository == 'flytiger-eco/miles-for-sail' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.resolve-ci-policy.result == 'success' &&
+      needs.resolve-ci-policy.outputs.needs_cuda_image == 'true' &&
+      (needs.stage-a-cpu.result == 'success' ||
+         needs.resolve-ci-policy.outputs.bypass_fastfail == 'true')
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/_run-ppu-fast.yml
+    with:
+      cadence: ${{ needs.resolve-ci-policy.outputs.cadence }}
+      raw_labels: ${{ needs.resolve-ci-policy.outputs.raw_labels }}
+      skipped_stages: ${{ needs.resolve-ci-policy.outputs.skipped_stages }}
+
   # Stage A: CPU-only fast tests (runs whenever resolve-ci-policy runs)
   # Uses the CPU-only reusable workflow on GitHub-hosted ubuntu-latest, so
   # fast tests do not occupy GPU-fleet runner slots.
