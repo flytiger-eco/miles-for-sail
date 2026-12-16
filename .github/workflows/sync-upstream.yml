@@ -2,13 +2,9 @@ name: Sync upstream
 
 on:
   workflow_dispatch:
-    inputs:
-      upstream_ref:
-        description: Upstream tag / branch / sha to sync
-        required: true
-        default: main
 
-permissions: {}          # 不用 GITHUB_TOKEN，全部走 App token
+permissions:
+  contents: read
 
 concurrency:
   group: sync-upstream
@@ -16,90 +12,127 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'flytiger-eco/miles-for-sail'
+    if: github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/main'
+    # Restrict this environment to the main branch. Keep the App key only here.
+    environment: upstream-sync
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      GH_REPO: ${{ github.repository }}
+      BRANCH: upstream-sync/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/create-github-app-token@v2
-        id: tok
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          app-id: ${{ secrets.SYNC_APP_ID }}
-          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
-
-      - uses: actions/checkout@v4
-        with:
-          token: ${{ steps.tok.outputs.token }}
+          ref: main
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Merge upstream, preserving original authors
-        id: sync
-        env:
-          UPSTREAM: ${{ vars.UPSTREAM_REPO }}
-          REF: ${{ inputs.upstream_ref || 'main' }}
-          APP_SLUG: ${{ steps.tok.outputs.app-slug }}
-          APP_ID: ${{ secrets.SYNC_APP_ID }}
+      - name: Prepare the merge without checking out upstream code
+        id: prepare
+        shell: bash
         run: |
           set -euo pipefail
-          git config user.name  "${APP_SLUG}[bot]"
-          git config user.email "${APP_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
-          git remote add upstream "https://github.com/${UPSTREAM}.git"
-          git fetch upstream "$REF"
-          BEFORE=$(git rev-parse HEAD)
-          BRANCH="upstream-sync/${GITHUB_RUN_ID}"
-          git switch -c "$BRANCH"
-          # merge 保留上游每个 commit 的原作者；冲突就放弃，不自动解
-          if ! git merge --no-ff --no-edit FETCH_HEAD; then
-            git merge --abort
-            echo "::error::upstream merge conflict, manual sync required"
-            exit 1
-          fi
-          if [ "$(git rev-parse HEAD)" = "$BEFORE" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "already up to date"
+          base=$(git rev-parse HEAD)
+          git fetch --no-tags https://github.com/radixark/miles.git refs/heads/main
+          upstream=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$upstream" "$base"; then
+            echo "Upstream main is already included in main." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          git push origin "$BRANCH"
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
 
-      - name: Open issue and PR as the App
-        id: pr
-        if: steps.sync.outputs.skip == 'false'
+          # merge-tree emits the tree ID followed by conflicted paths, all NUL-delimited.
+          status=0
+          git merge-tree --write-tree --name-only --no-messages -z "$base" "$upstream" \
+            > "$RUNNER_TEMP/merge-tree" || status=$?
+          if (( status > 1 )); then exit "$status"; fi
+          conflicts=0
+          {
+            IFS= read -r -d '' tree
+            while IFS= read -r -d '' path; do
+              if [[ "$path" != .github/workflows/* ]]; then
+                printf '::error::Manual upstream merge required. Conflicting path %q\n' "$path"
+                exit 1
+              fi
+              conflicts=1
+            done
+          } < "$RUNNER_TEMP/merge-tree"
+          [[ "$status" == "$conflicts" ]]
+
+          # Preserve the entire downstream workflow tree, including additions and deletions.
+          export GIT_INDEX_FILE="$RUNNER_TEMP/sync-index"
+          git read-tree "$tree"
+          git reset --quiet "$base" -- .github/workflows
+          result=$(git write-tree)
+          git diff --quiet "$base" "$result" -- .github/workflows
+          head=$(git -c user.name='flytiger-pr-bot[bot]' \
+            -c user.email='367703161+flytiger-pr-bot[bot]@users.noreply.github.com' \
+            commit-tree "$result" -p "$base" -p "$upstream" -m "Merge radixark/miles main ($upstream)")
+          printf 'base=%s\nupstream=%s\nhead=%s\n' "$base" "$upstream" "$head" >> "$GITHUB_OUTPUT"
+
+      - name: Create a repository-scoped flytiger-pr-bot token
+        if: steps.prepare.outputs.head != ''
+        id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        with:
+          client-id: Iv23liAay8rewKk6uq2z
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Push the prepared commit and open the sync issue and PR
+        if: steps.prepare.outputs.head != ''
+        id: publish
+        shell: bash
         env:
-          GH_TOKEN: ${{ steps.tok.outputs.token }}
-          UPSTREAM: ${{ vars.UPSTREAM_REPO }}
-          BRANCH: ${{ steps.sync.outputs.branch }}
-          BASE: ${{ github.ref_name }}
-          REF: ${{ inputs.upstream_ref || 'main' }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BASE: ${{ steps.prepare.outputs.base }}
+          UPSTREAM: ${{ steps.prepare.outputs.upstream }}
+          HEAD_SHA: ${{ steps.prepare.outputs.head }}
         run: |
           set -euo pipefail
-          ISSUE_URL=$(gh issue create \
-            --title "chore: sync upstream ${REF}" \
-            --body "Automated upstream sync. Upstream commits retain their original authors.")
-          PR_URL=$(gh pr create --base "$BASE" --head "$BRANCH" \
-            --title "chore: sync upstream ${REF}" \
-            --body "Automated upstream sync of \`${UPSTREAM}@${REF}\`. Fixes #${ISSUE_URL##*/}")
-          echo "number=${PR_URL##*/}" >> "$GITHUB_OUTPUT"
-          echo "url=$PR_URL" >> "$GITHUB_OUTPUT"
+          [[ "$(gh api "repos/$GH_REPO/branches/main" --jq .commit.sha)" == "$BASE" ]]
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push origin "$HEAD_SHA:refs/heads/$BRANCH"
+          title="Merge upstream main (${UPSTREAM:0:12})"
+          issue=$(gh api "repos/$GH_REPO/issues" -f title="$title" \
+            -f body="Refs #15. Sync radixark/miles main at $UPSTREAM into $BASE." --jq .number)
+          pr=$(gh api "repos/$GH_REPO/pulls" -f title="$title" -f base=main -f head="$BRANCH" \
+            -f body="Fixes #$issue. Refs #15. Merge radixark/miles@$UPSTREAM, preserving downstream workflows." \
+            --jq .number)
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "Sync PR https://github.com/$GH_REPO/pull/$pr" >> "$GITHUB_STEP_SUMMARY"
 
-      # license/cla 对上游原作者保持 pending 是预期状态；
-      # App 在 CLA signing 与 common 两条 ruleset 的 bypass 列表中（12-11 配置），服务端放行。
-      - name: Merge using the App's bypass
-        if: steps.sync.outputs.skip == 'false'
+      - name: Verify the base and merge only the prepared commit
+        id: merge
+        if: steps.publish.outputs.pr != ''
+        shell: bash
         env:
-          GH_TOKEN: ${{ steps.tok.outputs.token }}
-          PR: ${{ steps.pr.outputs.number }}
-          BRANCH: ${{ steps.sync.outputs.branch }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ steps.publish.outputs.pr }}
+          BASE: ${{ steps.prepare.outputs.base }}
+          HEAD_SHA: ${{ steps.prepare.outputs.head }}
         run: |
           set -euo pipefail
-          # 只合并本次自己开的那一个 PR，避免误合别人的
-          HEAD_REF=$(gh pr view "$PR" --json headRefName -q .headRefName)
-          [ "$HEAD_REF" = "$BRANCH" ] || { echo "::error::head ref mismatch"; exit 1; }
-          # mergeability 异步计算，短暂重试
-          for _ in 1 2 3 4 5 6; do
-            MS=$(gh pr view "$PR" --json mergeStateStatus -q .mergeStateStatus)
-            [ "$MS" != "UNKNOWN" ] && break
-            sleep 10
+          endpoint="repos/$GH_REPO/pulls/$PR"
+          for _ in {1..6}; do
+            pr=$(gh api "$endpoint")
+            jq -e '.state == "open" and .base.ref == "main" and .base.sha == env.BASE and
+              .head.repo.full_name == env.GH_REPO and .head.ref == env.BRANCH and
+              .head.sha == env.HEAD_SHA' <<< "$pr" > /dev/null || {
+              echo "::error::The sync PR or main changed. Review the PR manually."
+              exit 1
+            }
+            if jq -e '.mergeable != null' <<< "$pr" > /dev/null; then break; fi
+            sleep 5
           done
-          # --admin 跳过 gh 本地预检；真正放行靠服务端对 App actor 的 bypass
-          gh pr merge "$PR" --merge --admin --delete-branch
+          jq -e '.mergeable == true' <<< "$pr" > /dev/null || {
+            echo "::error::GitHub could not confirm a clean merge. Review the sync PR manually."
+            exit 1
+          }
+          # GitHub checks the expected SHA atomically and applies the App's ruleset permissions.
+          gh api --method PUT "$endpoint/merge" -f merge_method=merge -f sha="$HEAD_SHA" |
+            jq -e '.merged == true'
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push --force-with-lease="refs/heads/$BRANCH:$HEAD_SHA" origin ":refs/heads/$BRANCH" ||
+            echo "::notice::The sync branch was already removed or could not be safely deleted."
