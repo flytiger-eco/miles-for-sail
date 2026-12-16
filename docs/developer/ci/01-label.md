@@ -67,7 +67,7 @@ Each generation keeps its own performance baseline, keyed on the stage that exec
 
 ## Manage CI from PR comments
 
-On same-repository PRs in `flytiger-eco/miles-for-sail`, `PR Test` applies the same domain, scope and cadence rules to enabled CUDA registrations under `tests/fast-gpu/`. For example, `run-ci-precision` selects precision files and `run-ci-all` selects all regular fast files. The PPU jobs use the PR merge checkout and one pinned `dev-sail` image. Each file runs once with its registered device count. A file that fails or skips every test fails its shard. An unlabeled PR requests no PPU through this workflow. The separate path-triggered smoke and training checks still apply.
+On same-repository PRs in `flytiger-eco/miles-for-sail`, `PR Test` applies the same domain, scope and cadence rules to enabled CUDA registrations under `tests/fast-gpu/`. For example, `run-ci-precision` selects precision files and `run-ci-all` selects all regular fast files. The PPU jobs use the PR merge checkout and a [single pinned image](/developer/ci/02-docker-build#zhenwu-m890-image-ci). Each file runs once with its registered device count. A file that fails or skips every test fails its shard. An unlabeled PR requests no PPU through this workflow. The separate path-triggered smoke and training checks still apply.
 
 In `flytiger-eco/miles-for-sail`, use `/rerun-test <test-file>` for registered CPU tests. To run a single-device `tests/fast-gpu/` file on the PPU cluster, post the following comment on an open PR from the same repository.
 

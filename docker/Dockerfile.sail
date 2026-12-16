@@ -291,6 +291,10 @@ RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
 RUN python3 -m pip install --no-cache-dir --no-build-isolation --index-url "$SAIL_PIP_INDEX" \
     --constraint /tmp/sail-runtime-constraints.txt 'mooncake==0.3.12.post1+v0.1.0.ppu2.2.0'
 
+# Match docker/Dockerfile. TileKernels 1.0.0 imports the old TileLang target module.
+RUN tile_dir=$(python3 -c 'import importlib.util; print(importlib.util.find_spec("tile_kernels").submodule_search_locations[0])') && \
+    patch --fuzz=0 -p1 -d "$tile_dir" < /root/miles/docker/patch/tile_kernels_target.patch
+
 # Apply the KDA fix shipped in the source tree.
 RUN fla_dir=$(python3 -c 'import importlib.util; print(importlib.util.find_spec("fla").submodule_search_locations[0])') && \
     patch --fuzz=0 -p1 -d "$fla_dir" < /root/miles/docker/patch/fla_kda_hoist_next_power_of_2.patch

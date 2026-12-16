@@ -1,6 +1,9 @@
 """Guard the mapping from PR Test policy to fast PPU jobs."""
 
+import hashlib
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -83,6 +86,53 @@ def test_torchrun_bootstrap_executes_as_a_script(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ppu_fast.subprocess, "run", run)
     assert ppu_fast.run_file(_test(str(path), ["precision"]), tmp_path / "unused.xml")
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_pins_matching_sail_image(tmp_path, changed):
+    root = Path(__file__).resolve().parents[3]
+    plan = yaml.safe_load((root / ".github/workflows/_run-ppu-fast.yml").read_text())["jobs"]["plan"]
+    step = next(step for step in plan["steps"] if step.get("id") == "image")
+    output = tmp_path / "output"
+    # The first PR digest has stale inputs. Only a later publication can satisfy the planner.
+    tag = "pr-42-sail" if changed else "dev-sail"
+    stub = """
+    python3() {
+        case "$*" in
+            *" --rev HEAD^1") echo "$BASE_HASH" ;;
+            *" --rev HEAD") echo current ;;
+            *) command python3 "$@" ;;
+        esac
+    }
+    sleep() { touch "$GITHUB_OUTPUT.retried"; }
+    docker() {
+        if [[ "$5" == --raw ]]; then
+            [[ "$4" == "ghcr.io/example/miles:$EXPECTED_TAG" ]] || exit 1
+            if [[ "$BASE_HASH" == current || -e "$GITHUB_OUTPUT.retried" ]]; then printf fresh; else printf old; fi
+        else
+            [[ "$4" == ghcr.io/example/miles@sha256:* ]] || exit 1
+            hash=stale
+            if [[ -e "$GITHUB_OUTPUT.retried" ]]; then hash=current; fi
+            printf '{"config":{"Labels":{"miles.image-inputs":"%s"}}}' "$hash"
+        fi
+    }
+    """
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", stub + step["run"]],
+        check=True,
+        timeout=10,
+        cwd=root,
+        env={
+            **os.environ,
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_REPOSITORY": "example/miles",
+            "PR_NUMBER": "42",
+            "BASE_HASH": "base" if changed else "current",
+            "EXPECTED_TAG": tag,
+        },
+    )
+    assert output.read_text().strip() == "ref=ghcr.io/example/miles@sha256:" + hashlib.sha256(b"fresh").hexdigest()
+    assert (tmp_path / "output.retried").exists() == changed
 
 
 def test_ppu_only_runs_for_same_repository_prs_after_the_cpu_gate():

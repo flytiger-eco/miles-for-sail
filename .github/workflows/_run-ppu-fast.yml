@@ -29,7 +29,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 55
     permissions:
       contents: read
       packages: read
@@ -40,6 +40,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -52,15 +53,39 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Pin dev-sail once for all shards
+      - name: Pin the SAIL image once for all shards
         if: steps.plan.outputs.devices != '[]'
         id: image
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         shell: bash
         run: |
-          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
-          digest=$(docker buildx imagetools inspect "$repo:dev-sail" --raw | sha256sum | cut -d' ' -f1)
-          echo "ref=$repo@sha256:$digest" >> "$GITHUB_OUTPUT"
-          echo "dev-sail = $repo@sha256:$digest"
+          repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          tag=dev-sail
+          current=$(python3 docker/image_inputs.py --variant sail --rev HEAD)
+          base=$(python3 docker/image_inputs.py --variant sail --rev HEAD^1)
+          if [[ "$base" != "$current" ]]; then
+            tag="pr-${PR_NUMBER}-sail"
+          fi
+          # The image build runs independently. Check the immutable digest so
+          # neither a previous push nor a concurrent tag change can win the race.
+          while true; do
+            if digest=$(docker buildx imagetools inspect "$repo:$tag" --raw | sha256sum | cut -d' ' -f1); then
+              ref="$repo@sha256:$digest"
+              if [[ "$tag" == dev-sail ]]; then
+                break
+              fi
+              published=$(docker buildx imagetools inspect "$ref" --format '{{ json .Image }}' |
+                python3 docker/image_inputs.py --read-label)
+              if [[ "$published" == "$current" ]]; then
+                break
+              fi
+            fi
+            echo "Waiting for $tag at image inputs $current"
+            sleep 45
+          done
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "$tag = $ref"
 
   run:
     needs: plan
