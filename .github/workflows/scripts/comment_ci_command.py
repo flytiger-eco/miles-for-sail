@@ -42,10 +42,10 @@ COMMAND_MARKERS = (
 TEST_FILE_PATTERN = re.compile(
     r"tests/(?:e2e|fast|fast-gpu|ci)(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*/test_[A-Za-z0-9_][A-Za-z0-9_.-]*\.py"
 )
-# At most one suffix: `--hw rocm`, `--hw sail`, or a cluster backend from `tests/ci/hardware.py::CLUSTER_BACKENDS`
+# At most one suffix: `--hw rocm`, `--hw ppu`, or a cluster backend from `tests/ci/hardware.py::CLUSTER_BACKENDS`
 # for a CUDA file. The resolver decides whether the file can run there.
 RUN_FILE_COMMAND_PATTERN = re.compile(
-    rf"/{RUN_FILE_COMMAND} +({TEST_FILE_PATTERN.pattern})(?: +--hw +(rocm|sail)| +--cluster-backend +(kubernetes|ray))?"
+    rf"/{RUN_FILE_COMMAND} +({TEST_FILE_PATTERN.pattern})(?: +--hw +(rocm|ppu)| +--cluster-backend +(kubernetes|ray))?"
 )
 # PR-body dependency pins, mirroring the exact patterns the pr-test.yml
 # resolve steps grep for; each match is forwarded as one dispatch input.
@@ -297,7 +297,7 @@ def parse_command(body):
     if any(marker in command for marker in COMMAND_MARKERS):
         raise CommentCommandError(
             "comment must contain one exact /<label>, "
-            "/rerun-test <test-file> [--hw rocm | --hw sail | --cluster-backend kubernetes | --cluster-backend ray], "
+            "/rerun-test <test-file> [--hw rocm | --hw ppu | --cluster-backend kubernetes | --cluster-backend ray], "
             "/clear-labels, or /rerun-failed-ci command"
         )
     return None
@@ -350,8 +350,8 @@ def parse_event(event):
         raise CommentCommandError("event sender does not match the comment author")
 
     request = parse_command(comment.get("body"))
-    if isinstance(request, RunTestFile) and request.hw == "sail" and REPOSITORY != "flytiger-eco/miles-for-sail":
-        raise CommentCommandError("SAIL file runs are only available in miles-for-sail.")
+    if isinstance(request, RunTestFile) and request.hw == "ppu" and REPOSITORY != "flytiger-eco/miles-for-sail":
+        raise CommentCommandError("PPU file runs are only available in miles-for-sail.")
     if REPOSITORY == "flytiger-eco/miles-for-sail":
         if isinstance(request, RunTestFile) and request.hw == "rocm":
             raise CommentCommandError("ROCm file runs are disabled in miles-for-sail.")
@@ -611,9 +611,9 @@ def resolve_policy(event, policy):
     spec = _command_spec(request)
     try:
         command_policy = policy["commands"][spec.policy_key]
-        # The SAIL cluster mounts shared storage. Both preflight and dispatch require live write access.
-        sail = isinstance(request, RunTestFile) and request.hw == "sail"
-        group = policy["groups"]["repo_write_access" if sail else command_policy["group"]]
+        # The PPU cluster mounts shared storage. Both preflight and dispatch require live write access.
+        ppu = isinstance(request, RunTestFile) and request.hw == "ppu"
+        group = policy["groups"]["repo_write_access" if ppu else command_policy["group"]]
         allowed_permissions = group["repository_permissions"]
         allowed_user_ids = group["user_ids"] if spec.allows_user_ids else frozenset()
         allowed_author_associations = group["author_associations"]
@@ -953,8 +953,8 @@ def _handle_run_test_file(context, request):
     if not isinstance(request, RunTestFile):
         raise CommentCommandError("rerun-test handler received the wrong request type")
     if context.head_repository_id != REPOSITORY_ID:
-        if request.hw == "sail":
-            raise CommentCommandError("SAIL file runs require a same-repository PR.")
+        if request.hw == "ppu":
+            raise CommentCommandError("PPU file runs require a same-repository PR.")
         # A fork head is the normal shape of a non-write contributor's PR —
         # same-repository branches require write to push — so the policy tier
         # is the whole gate and fork adds no extra approval. The head identity
@@ -1229,7 +1229,7 @@ def _file_run_status_inputs(environ):
         "cuda": environ.get("FILE_RUN_CUDA_RESULT", ""),
         "cpu": environ.get("FILE_RUN_CPU_RESULT", ""),
         "rocm": environ.get("FILE_RUN_ROCM_RESULT", ""),
-        "sail": environ.get("FILE_RUN_SAIL_RESULT", ""),
+        "ppu": environ.get("FILE_RUN_PPU_RESULT", ""),
     }
     for name, value in results.items():
         if value not in FILE_RUN_RESULTS:
@@ -1284,9 +1284,9 @@ def _file_run_outcome(status):
     if status.execute_result == "failure":
         return "failed", "The execution job failed; inspect the workflow run for the failing step."
     if REPOSITORY == "flytiger-eco/miles-for-sail" and status.hw == "cuda":
-        return "unsupported", "GPU single-file reruns require --hw sail for single-device fast GPU tests. No test ran."
-    if status.hw == "sail":
-        return "unsupported", "No SAIL execution job ran."
+        return "unsupported", "GPU single-file reruns require --hw ppu for single-device fast GPU tests. No test ran."
+    if status.hw == "ppu":
+        return "unsupported", "No PPU execution job ran."
     return "failed", "No CPU, CUDA, or ROCm execution job ran."
 
 

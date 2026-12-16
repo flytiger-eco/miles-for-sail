@@ -1726,9 +1726,9 @@ def test_repository_writer_dispatches_a_file_run(permission):
     }
 
 
-def test_sail_command_requires_write_access_and_same_repository(monkeypatch):
+def test_ppu_command_requires_sail_write_access_and_same_repository(monkeypatch):
     path = "tests/fast-gpu/test_quantizer_ci.py"
-    body = f"/rerun-test {path} --hw sail"
+    body = f"/rerun-test {path} --hw ppu"
     with pytest.raises(HANDLER.CommentCommandError, match="only available in miles-for-sail"):
         HANDLER.parse_event(event(body=body))
     with pytest.raises(HANDLER.CommentCommandError, match="one exact"):
@@ -1754,7 +1754,7 @@ def test_sail_command_requires_write_access_and_same_repository(monkeypatch):
     HANDLER.authorize_policy(request, policy(), api)
     HANDLER.process_event(request, policy(), api)
     assert api.dispatch_calls == [
-        ("run-ci-file.yml", "main", {"pull_number": "123", "head_sha": HEAD_SHA, "test_file": path, "hw": "sail"})
+        ("run-ci-file.yml", "main", {"pull_number": "123", "head_sha": HEAD_SHA, "test_file": path, "hw": "ppu"})
     ]
 
 
@@ -2499,19 +2499,19 @@ def test_report_consumes_rocm_result(monkeypatch, rocm_result, decision):
 
 
 @pytest.mark.parametrize("result, outcome", [("success", "passed"), ("failure", "failed"), ("cancelled", "cancelled")])
-def test_sail_file_report_uses_the_selected_job(result, outcome):
+def test_ppu_file_report_uses_the_ppu_job(result, outcome):
     env = file_run_env(
         "report",
-        FILE_RUN_HW="sail",
-        FILE_RUN_SUITE="fast-sail",
+        FILE_RUN_HW="ppu",
+        FILE_RUN_SUITE="fast-ppu",
         FILE_RUN_CUDA_RESULT="skipped",
-        FILE_RUN_SAIL_RESULT=result,
+        FILE_RUN_PPU_RESULT=result,
     )
     _, status, comment_id = HANDLER._file_run_status_inputs(env)
     api = FakeAPI(pull())
     HANDLER.report_file_run(api, status, comment_id)
-    assert f"**{outcome}** on `fast-sail`" in api.update_calls[0][1]
-    env.update(FILE_RUN_CUDA_RESULT="success", FILE_RUN_SAIL_RESULT="skipped")
+    assert f"**{outcome}** on `fast-ppu`" in api.update_calls[0][1]
+    env.update(FILE_RUN_CUDA_RESULT="success", FILE_RUN_PPU_RESULT="skipped")
     with pytest.raises(HANDLER.CommentCommandError, match="wrong hardware"):
         HANDLER._file_run_status_inputs(env)
 
@@ -2529,7 +2529,7 @@ def test_sail_gpu_file_run_explains_skipped_execution_and_fails_the_workflow(mon
     comment_id, body = api.update_calls[0]
     assert comment_id == EXISTING_COMMENT_ID
     assert "**unsupported**" in body
-    assert "--hw sail" in body and "No test ran" in body
+    assert "--hw ppu" in body and "No test ran" in body
     assert "::error::GPU single-file reruns" in capsys.readouterr().out
 
 

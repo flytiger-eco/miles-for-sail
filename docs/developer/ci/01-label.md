@@ -67,13 +67,13 @@ Each generation keeps its own performance baseline, keyed on the stage that exec
 
 ## Manage CI from PR comments
 
-In `flytiger-eco/miles-for-sail`, use `/rerun-test <test-file>` for registered CPU tests. To run a single-device `tests/fast-gpu/` file on the SAIL cluster, post the following comment on an open PR from the same repository.
+In `flytiger-eco/miles-for-sail`, use `/rerun-test <test-file>` for registered CPU tests. To run a single-device `tests/fast-gpu/` file on the PPU cluster, post the following comment on an open PR from the same repository.
 
 ```text
-/rerun-test tests/fast-gpu/test_quantizer_ci.py --hw sail
+/rerun-test tests/fast-gpu/test_quantizer_ci.py --hw ppu
 ```
 
-SAIL runs require write or admin permission. The workflow checks the current PR head, reads the device count from the enabled GPU registration and runs the full file with pytest. It fails if all cases skip. The image defaults to `dev-sail`. A `ci-image-tag` pin can select `dev-sail-YYYYMMDDHHMM`. Dependency overrides, cluster backend overrides, multi-device files and E2E tests are unsupported for SAIL reruns.
+PPU runs require write or admin permission. The workflow checks the current PR head, reads the device count from the enabled GPU registration and runs the full file with pytest. It fails if all cases skip. The image defaults to `dev-sail`. A `ci-image-tag` pin can select `dev-sail-YYYYMMDDHHMM`. Dependency overrides, cluster backend overrides, multi-device files and E2E tests are unsupported for PPU reruns.
 
 The gateway rejects `--hw rocm`, label commands, `/clear-labels` and `/rerun-failed-ci` before dispatch. The full command set below applies to `radixark/miles`.
 
