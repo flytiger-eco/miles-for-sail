@@ -21,17 +21,22 @@ def test_sail_is_probed_behind_the_cuda_default(monkeypatch):
     assert type(platforms._select_platform()) is platforms.Platform
 
 
-def test_is_sail_probes_the_device_node_and_zw_device_name(monkeypatch):
-    monkeypatch.setattr(platforms.os.path, "exists", lambda p: p == "/dev/alixpu")
-    monkeypatch.setattr(platforms.torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(platforms.torch.cuda, "get_device_name", lambda: "ZW-M890P")
-    assert platforms._is_sail() is True
-    monkeypatch.setattr(platforms.torch.cuda, "get_device_name", lambda: "NVIDIA H200")
-    assert platforms._is_sail() is False
-    monkeypatch.setattr(platforms.torch.cuda, "is_available", lambda: False)
-    assert platforms._is_sail() is False
-    monkeypatch.setattr(platforms.os.path, "exists", lambda p: False)
-    assert platforms._is_sail() is False
+@pytest.mark.parametrize(
+    "has_device_node,cuda_available,device_name,expected",
+    [
+        pytest.param(True, True, "ZW-M890P", True, id="sail"),
+        pytest.param(False, True, "ZW-M890P", False, id="missing-device-node"),
+        pytest.param(True, False, "ZW-M890P", False, id="cuda-unavailable"),
+        pytest.param(True, True, "NVIDIA H200", False, id="missing-zw-name"),
+    ],
+)
+def test_is_sail_probes_the_device_node_and_zw_device_name(
+    monkeypatch, has_device_node, cuda_available, device_name, expected
+):
+    monkeypatch.setattr(platforms.os.path, "exists", lambda p: has_device_node and p == "/dev/alixpu")
+    monkeypatch.setattr(platforms.torch.cuda, "is_available", lambda: cuda_available)
+    monkeypatch.setattr(platforms.torch.cuda, "get_device_name", lambda: device_name)
+    assert platforms._is_sail() is expected
 
 
 def test_a_dynamic_helper_runs_eager_where_the_platform_compiles_static_shapes_only(monkeypatch):
