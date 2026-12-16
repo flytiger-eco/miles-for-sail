@@ -4,8 +4,8 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - '.github/workflows/ppu-m890-smoke.yml'
-      - '.github/scripts/ppu/smoke_m890.py'
+      - '.github/workflows/sail-m890-smoke.yml'
+      - '.github/scripts/sail/smoke_m890.py'
       - 'miles/platforms/**'
       - 'miles/utils/mxfp4.py'
       - 'miles/backends/megatron_utils/megatron_to_hf/processors/quantizer_compressed_tensors.py'
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check Zhenwu-M890, NAS and MXFP4 on one PPU
+      - name: Check Zhenwu-M890, NAS and MXFP4 on one SAIL device
         uses: flytiger-eco/shared-workflows/cluster-task@66338b3ca51e5042e46be4a0de1d9a5528eeb7ae
         with:
           namespace: ppu-sched
@@ -70,4 +70,4 @@ jobs:
             cd "$SOURCE_DIR"
             export PYTHONPATH="$PWD:${PYTHONPATH:-}"
             echo "Testing ${{ github.sha }} on ${NODE_NAME:-unknown}"
-            python3 -u .github/scripts/ppu/smoke_m890.py ${{ github.run_id }}-${{ github.run_attempt }}
+            python3 -u .github/scripts/sail/smoke_m890.py ${{ github.run_id }}-${{ github.run_attempt }}
