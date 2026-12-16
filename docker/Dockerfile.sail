@@ -4,7 +4,7 @@
 #       python docker/build.py --variant sail --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
 #
 # Built on the upstream sglang-miles checkout with SAIL patches for dual GEMM
-# and activation math, on the SAIL base image and its matching platform packages.
+# and JIT compatibility, on the SAIL base image and its matching platform packages.
 # This torch 2.13 image supports Megatron training. TorchTitan requires torch >=2.14.
 
 ARG SAIL_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.1-2.13.0-ubuntu24.04-cuda13.0-py312-20261103
@@ -47,7 +47,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends rsync && \
 # radix_transfer_plugins ships with it. This commit already carries the initial
 # in-tree SAIL platform (upstream PR #43826: platforms/sail.py, is_sail,
 # sailify). Pins before SGLang #48942 lack the shared activation header.
-# Skip the backport if both changes from SGLang #47588 are already present.
+# SGLang #47588 fixes both activation math and HGCC flags. It moves the
+# inline flag filter into sail_flags.py. Only patch the older inline version.
 RUN set -eu; \
     git init /sgl-workspace/sglang; \
     cd /sgl-workspace/sglang; \
@@ -60,6 +61,10 @@ RUN set -eu; \
       test "$(git rev-parse HEAD)" = "${SGLANG_COMMIT}"; \
     fi; \
     git apply /tmp/sglang-patches/sglang_dual_gemm_sail_guard.patch; \
+    jit=python/sglang/kernels/jit/utils/compile; \
+    if [ -f "$jit/loader.py" ] && [ ! -f "$jit/sail_flags.py" ]; then \
+      git apply /tmp/sglang-patches/sglang_hgcc_sail_flags.patch; \
+    fi; \
     if [ -f python/sglang/kernels/jit/include/sgl_kernel/activation.cuh ]; then \
       patch=/tmp/sglang-patches/sglang_activation_sail_math.patch; \
       if git apply --reverse --check "$patch" 2>/dev/null; then \
