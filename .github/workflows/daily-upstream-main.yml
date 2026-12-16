@@ -1,13 +1,14 @@
 name: Copilot upstream main synchronization
 
 on:
-  push:
-    branches: ['ci/daily-upstream-main']
-    paths: ['.github/workflows/daily-upstream-main.yml']
   workflow_dispatch:
     inputs:
       publish:
         description: Open or update the synchronization PR
+        type: boolean
+        default: false
+      merge:
+        description: Also merge the published PR as the App (requires publish and no Copilot resolutions)
         type: boolean
         default: false
 
@@ -23,6 +24,8 @@ env:
   UPSTREAM_BRANCH: main
   UPSTREAM_REPOSITORY: radixark/miles
   TRACKING_ISSUE: '15'
+  BOT_NAME: 'flytiger-pr-bot[bot]'
+  BOT_EMAIL: '367703161+flytiger-pr-bot[bot]@users.noreply.github.com'
   GIT_CONFIG_NOSYSTEM: '1'
   GIT_ATTR_NOSYSTEM: '1'
 
@@ -41,7 +44,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.SYNC_BRANCH }}
           fetch-depth: 0
@@ -53,8 +56,8 @@ jobs:
           set -euo pipefail
           [[ "$SYNC_BRANCH:$UPSTREAM_BRANCH" == 'main:main' ]] || exit 1
           [[ "$(git branch --show-current)" == 'main' ]] || exit 1
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config user.name "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
           git config core.hooksPath /dev/null
           git config core.fsmonitor false
           git config merge.conflictStyle diff3
@@ -156,7 +159,7 @@ jobs:
           ]))
           PY
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: steps.merge.outputs.changed == 'true' && steps.merge.outputs.has_conflicts == 'true'
         with:
           node-version: '24'
@@ -246,6 +249,7 @@ jobs:
         env:
           BASE_SHA: ${{ steps.merge.outputs.base_sha }}
           UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+          HAS_CONFLICTS: ${{ steps.merge.outputs.has_conflicts }}
         run: |
           set -euo pipefail
           git config core.hooksPath /dev/null
@@ -341,11 +345,15 @@ jobs:
           CANDIDATE_SHA=$(git rev-parse HEAD)
           jq -n --arg target main --arg source main --arg base "$BASE_SHA" \
             --arg upstream "$UPSTREAM_SHA" --arg candidate "$CANDIDATE_SHA" \
-            '{target:$target,source:$source,base:$base,upstream:$upstream,candidate:$candidate}' \
+            --argjson conflicts "$HAS_CONFLICTS" \
+            '{target:$target,source:$source,base:$base,upstream:$upstream,candidate:$candidate,has_conflicts:$conflicts}' \
             > "$RUNNER_TEMP/sync-candidate/metadata.json"
           printf 'Candidate validated; no build or hardware test suites were run.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Review [upstream changes](https://github.com/%s/compare/%s...%s) before publishing candidate `%s`.\n' \
+            "$UPSTREAM_REPOSITORY" "$(git merge-base "$BASE_SHA" "$UPSTREAM_SHA")" "$UPSTREAM_SHA" "$CANDIDATE_SHA" \
+            >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.merge.outputs.changed == 'true'
         with:
           name: miles-upstream-main-candidate
@@ -356,40 +364,42 @@ jobs:
       - name: Report dry-run mode
         # Manual dispatches require an explicit publish input to publish.
         if: steps.merge.outputs.changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
-        run: echo 'Dry-run only; no branch was pushed and no synchronization PR was created.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'CI prepared the candidate. No branch was pushed by Actions. For local App publication use the run-sync.mjs launcher.' >> "$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: merge
     if: needs.merge.outputs.changed == 'true' && github.repository == 'flytiger-eco/miles-for-sail' && github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: write
-      pull-requests: write
-      issues: write
+    # Restrict this environment to main. Review the snapshot here before exposing it to same-repo PR CI.
+    environment: upstream-sync
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: main
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: miles-upstream-main-candidate
           path: ${{ runner.temp }}/sync-candidate
+
+      - name: Mint a repository-scoped flytiger-pr-bot token
+        id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
+        with:
+          client-id: Iv23liAay8rewKk6uq2z
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
 
       - name: Open or update the single append-only synchronization PR
         id: publish
         shell: bash
         env:
-          # Built-in-token PRs never trigger downstream Actions, which keeps
-          # generated draft PRs isolated until human review. An optional
-          # repository-scoped SYNC_PR_TOKEN lets them trigger downstream CI
-          # before that review; configure it only after evaluating what those
-          # PRs run on this repository's CI policy chain.
-          GH_TOKEN: ${{ secrets.SYNC_PR_TOKEN || github.token }}
-          CUSTOM_PR_TOKEN_CONFIGURED: ${{ secrets.SYNC_PR_TOKEN != '' }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           PUBLISH_REQUESTED: ${{ inputs.publish }}
         run: |
           set -euo pipefail
@@ -426,7 +436,6 @@ jobs:
           fi
           SYNC_HEAD='sync/upstream-main-live'
           LEGACY_SYNC_PREFIX='sync/upstream-main/'
-          BOT_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
           report_failure() {
             printf '::error::%s\n' "$1"
             gh issue comment "$TRACKING_ISSUE" --repo "$GITHUB_REPOSITORY" \
@@ -461,6 +470,16 @@ jobs:
             PR_BRANCH=$(jq -r '.[0].ref' <<< "$SYNC_PRS")
             PR_HEAD=$(jq -r '.[0].sha' <<< "$SYNC_PRS")
             PR_URL=$(jq -r '.[0].url' <<< "$SYNC_PRS")
+            # A push to an already queued PR could merge code even in publish-only mode.
+            gh api graphql -f owner="${GITHUB_REPOSITORY%/*}" -f repo="${GITHUB_REPOSITORY#*/}" \
+              -F number="$PR_NUMBER" -f query='
+                query($owner:String!, $repo:String!, $number:Int!) {
+                  repository(owner:$owner, name:$repo) {
+                    pullRequest(number:$number) { state autoMergeRequest { enabledAt } mergeQueueEntry { id } }
+                  }
+                }' | jq -e '.data.repository.pullRequest |
+                  .state == "OPEN" and .autoMergeRequest == null and .mergeQueueEntry == null' > /dev/null ||
+              report_failure 'Could not confirm that the open sync PR is outside auto-merge and the merge queue.'
           else
             # A previous run may have pushed the branch but failed to open the PR.
             # ls-remote prints nothing for a missing ref and fails on query errors,
@@ -516,10 +535,12 @@ jobs:
             if git merge-base --is-ancestor "$UPSTREAM_SHA" "$PR_HEAD"; then
               # Snapshot already merged (e.g. a rerun after a metadata-update failure):
               # skip merge and push, but still refresh the PR title and body below.
+              [[ "$(git rev-parse "$PR_HEAD^{tree}")" == "$(git rev-parse "$CANDIDATE_SHA^{tree}")" ]] || \
+                report_failure 'Existing PR differs from the validated candidate; manual handling required.'
               CANDIDATE_SHA="$PR_HEAD"
               printf 'Synchronization branch %s already contains upstream %s.\n' "$PR_BRANCH" "$UPSTREAM_SHA" >> "$GITHUB_STEP_SUMMARY"
             else
-              git config user.name 'github-actions[bot]'
+              git config user.name "$BOT_NAME"
               git config user.email "$BOT_EMAIL"
               printf '* -filter\n' > .git/info/attributes
               git switch --detach "$PR_HEAD"
@@ -557,30 +578,72 @@ jobs:
           Preserve the entire target branch workflow directory.
 
           ## Validation and manual review
-          The publish step verified merge parents, the untouched mechanical-merge chain,
-          workflow-directory preservation, and target freshness. No build or hardware
-          test suites were run; run the relevant checks before merging.
-          This long-lived draft PR is updated in place: each run appends a mechanical
-          merge of the newer upstream snapshot and never force-pushes. It requires
-          human review and manual merge-commit merging to preserve upstream ancestry.
-          Never squash or rebase this synchronization PR. No auto-merge.
+          The workflow checked the merge parents, changed Python syntax, workflow tree
+          and base freshness. No build or hardware test suites were run by the sync.
+          This PR is updated in place without force pushes. Use a merge commit to
+          retain upstream ancestry. Copilot-assisted resolutions require human review.
           EOF
           )
+          title="Merge upstream main (${UPSTREAM_SHA:0:12})"
           if [[ -n "$PR_NUMBER" ]]; then
-            gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-              --title "Merge upstream main (${UPSTREAM_SHA:0:12})" --body "$BODY"
-          elif PR_URL=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$PR_BRANCH" \
-            --draft --title "Merge upstream main (${UPSTREAM_SHA:0:12})" --body "$BODY"); then
-            :
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+              -f title="$title" -f body="$BODY" --silent
+          elif created=$(gh api "repos/$GITHUB_REPOSITORY/pulls" -f base=main -f head="$PR_BRANCH" \
+            -F draft=true -f title="$title" -f body="$BODY"); then
+            PR_NUMBER=$(jq -er .number <<< "$created")
+            PR_URL=$(jq -er .html_url <<< "$created")
           else
-            create_status=$?
-            PR_URL=$(open_main_prs | jq -r --arg head "$PR_BRANCH" '[.[]|select(.head.ref==$head)]|.[0].html_url // empty')
-            if [[ -z "$PR_URL" ]]; then
-              echo '::error::PR creation failed. The candidate branch is retained; rerun to reuse it.'
-              exit "$create_status"
-            fi
+            # A response can be lost after GitHub creates the PR. Only recover this exact head.
+            recovered=$(open_main_prs | jq -ec --arg head "$PR_BRANCH" --arg sha "$CANDIDATE_SHA" \
+              '.[] | select(.head.ref == $head and .head.sha == $sha)') ||
+              report_failure 'PR creation failed. Rerun to reuse the retained synchronization branch.'
+            PR_NUMBER=$(jq -er .number <<< "$recovered")
+            PR_URL=$(jq -er .html_url <<< "$recovered")
           fi
-          printf 'Draft synchronization PR awaiting human review: %s\n' "$PR_URL" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$CUSTOM_PR_TOKEN_CONFIGURED" != 'true' ]]; then
-            echo '::warning::Built-in-token PRs do not trigger other Actions. Trigger checks manually, or configure optional SYNC_PR_TOKEN after reviewing the downstream CI chain those PRs would run.'
+          printf 'Synchronization PR %s\n' "$PR_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf 'pr=%s\nbranch=%s\nhead=%s\nbase=%s\n' \
+            "$PR_NUMBER" "$PR_BRANCH" "$CANDIDATE_SHA" "$BASE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Leave Copilot resolutions for human review
+        if: inputs.merge && needs.merge.outputs.has_conflicts == 'true'
+        run: echo 'Copilot resolved conflicts. Review the PR before merging.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Merge the verified synchronization PR as the App
+        id: merge-pr
+        if: inputs.merge && needs.merge.outputs.has_conflicts == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ steps.publish.outputs.pr }}
+          BRANCH: ${{ steps.publish.outputs.branch }}
+          HEAD_SHA: ${{ steps.publish.outputs.head }}
+          BASE_SHA: ${{ steps.publish.outputs.base }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          check_pr() {
+            pr=$(gh api "$endpoint")
+            jq -e '.state == "open" and .base.ref == "main" and .base.sha == env.BASE_SHA and
+              .head.repo.full_name == env.GITHUB_REPOSITORY and .head.ref == env.BRANCH and
+              .head.sha == env.HEAD_SHA' <<< "$pr" > /dev/null || {
+              echo "::error::The sync PR or main changed. Review the PR manually."
+              exit 1
+            }
+          }
+          check_pr
+          if jq -e '.draft' <<< "$pr" > /dev/null; then
+            gh api graphql -f id="$(jq -er .node_id <<< "$pr")" -f query='
+              mutation($id:ID!) {
+                markPullRequestReadyForReview(input:{pullRequestId:$id}) { pullRequest { isDraft } }
+              }' | jq -e '.data.markPullRequestReadyForReview.pullRequest.isDraft == false'
           fi
+          for _ in {1..6}; do
+            check_pr
+            if jq -e '.mergeable != null' <<< "$pr" > /dev/null; then break; fi
+            sleep 5
+          done
+          jq -e '.draft == false and .mergeable == true' <<< "$pr" > /dev/null
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$BASE_SHA" ]]
+          # GitHub checks the head atomically and applies the App's ruleset permissions.
+          gh api --method PUT "$endpoint/merge" -f merge_method=merge -f sha="$HEAD_SHA" |
+            jq -er 'select(.merged == true) | "Merged as " + .sha' >> "$GITHUB_STEP_SUMMARY"
