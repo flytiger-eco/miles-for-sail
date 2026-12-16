@@ -91,15 +91,15 @@ def _make(
     )
 
 
-def test_ppu_plan_reuses_only_the_single_device_gpu_registration():
+def test_sail_plan_reuses_only_the_single_device_gpu_registration():
     path = "tests/fast-gpu/test_quantizer_ci.py"
     gpu = replace(_make(path, suite="stage-b-2-gpu-h200"), num_gpus=1)
     repo = "flytiger-eco/miles-for-sail"
-    plan = plan_file_run([gpu, _make(path, backend=HWBackend.ROCM)], path, "dev-sail", hw="ppu", image_repo=repo)
+    plan = plan_file_run([gpu, _make(path, backend=HWBackend.ROCM)], path, "dev-sail", hw="sail", image_repo=repo)
     assert plan == {
-        "hw": "ppu",
+        "hw": "sail",
         "num_gpus": "1",
-        "suite": "fast-ppu",
+        "suite": "fast-sail",
         "container_image": f"ghcr.io/{repo}:dev-sail",
         "timeout_seconds": "1800",
     }
@@ -111,17 +111,17 @@ def test_ppu_plan_reuses_only_the_single_device_gpu_registration():
         replace(gpu, filename="tests/e2e/test_a.py"),
     ):
         with pytest.raises(FileRunError):
-            plan_file_run([invalid], invalid.filename, "dev-sail", hw="ppu", image_repo=repo)
+            plan_file_run([invalid], invalid.filename, "dev-sail", hw="sail", image_repo=repo)
     with pytest.raises(FileRunError, match="only available"):
-        plan_file_run([gpu], path, "dev-sail", hw="ppu")
+        plan_file_run([gpu], path, "dev-sail", hw="sail")
     with pytest.raises(FileRunError, match="dev-sail"):
-        plan_file_run([gpu], path, "dev", hw="ppu", image_repo=repo)
+        plan_file_run([gpu], path, "dev", hw="sail", image_repo=repo)
     with pytest.raises(FileRunError, match="cluster-backend"):
-        plan_file_run([gpu], path, "dev-sail", hw="ppu", cluster_backend="ray", image_repo=repo)
+        plan_file_run([gpu], path, "dev-sail", hw="sail", cluster_backend="ray", image_repo=repo)
 
 
 @pytest.mark.parametrize("scenario", ["valid", "fork", "closed", "stale", "dependency-pin", "upstream"])
-def test_ppu_dispatch_checks_the_live_pull_before_checkout(tmp_path, scenario):
+def test_sail_dispatch_checks_the_live_pull_before_checkout(tmp_path, scenario):
     root = Path(__file__).resolve().parents[3]
     jobs = yaml.safe_load((root / ".github/workflows/run-ci-file.yml").read_text())["jobs"]
     check = next(step for step in jobs["resolve-file-run"]["steps"] if step.get("id") == "head-repo")
@@ -139,7 +139,7 @@ def test_ppu_dispatch_checks_the_live_pull_before_checkout(tmp_path, scenario):
         PATH=f"{tmp_path}:{os.environ['PATH']}",
         GITHUB_OUTPUT=str(output),
         GITHUB_REPOSITORY="radixark/miles" if scenario == "upstream" else "flytiger-eco/miles-for-sail",
-        CI_HW="ppu",
+        CI_HW="sail",
         HEAD_SHA="b" * 40 if scenario == "stale" else "a" * 40,
         HAS_PINS=str(scenario == "dependency-pin").lower(),
         PULL_NUMBER="123",
@@ -651,18 +651,20 @@ def test_target_workflow_keeps_orchestration_trusted_and_checks_out_exact_head()
     report_job = workflow.split("  report-file-run:", 1)[1]
     assert "actions: read" in report_job
     assert (
-        "needs: [announce-file-run, resolve-file-run, run-cuda-file, run-k8s-file, run-cpu-file, run-rocm-file, run-ppu-file]"
+        "needs: [announce-file-run, resolve-file-run, run-cuda-file, run-k8s-file, run-cpu-file, run-rocm-file, run-sail-file]"
         in report_job
     )
-    assert "FILE_RUN_PPU_RESULT: ${{ needs.run-ppu-file.result }}" in report_job
-    ppu = yaml.safe_load(workflow)["jobs"]["run-ppu-file"]
-    assert "outputs.hw == 'ppu'" in ppu["if"] and "outputs.head_is_fork == 'false'" in ppu["if"]
-    assert ppu["runs-on"] == "k8s-runner-group-cpu-flytiger"
-    assert ppu["permissions"] == {"contents": "read"}
-    checkout, task = ppu["steps"]
+    assert "FILE_RUN_SAIL_RESULT: ${{ needs.run-sail-file.result }}" in report_job
+    config = yaml.safe_load(workflow)
+    assert config[True]["workflow_dispatch"]["inputs"]["hw"]["options"] == ["auto", "rocm", "sail"]
+    sail = config["jobs"]["run-sail-file"]
+    assert "outputs.hw == 'sail'" in sail["if"] and "outputs.head_is_fork == 'false'" in sail["if"]
+    assert sail["runs-on"] == "k8s-runner-group-cpu-flytiger"
+    assert sail["permissions"] == {"contents": "read"}
+    checkout, task = sail["steps"]
     assert checkout["with"] == {"ref": "${{ inputs.head_sha }}", "persist-credentials": False}
     assert task["with"]["node_selector"] == "board-type=ZW-M890P"
-    assert task["with"]["image"] == "${{ needs.resolve-file-run.outputs.ppu_image }}"
+    assert task["with"]["image"] == "${{ needs.resolve-file-run.outputs.sail_image }}"
     assert "python3 -m pytest" in task["with"]["command"] and "'${{ inputs.test_file }}'" in task["with"]["command"]
     assert "FILE_RUN_ROCM_RESULT: ${{ needs.run-rocm-file.result }}" in report_job
     rocm_job = workflow.split("  run-rocm-file:", 1)[1].split("  run-cpu-file:", 1)[0]

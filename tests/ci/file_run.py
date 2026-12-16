@@ -84,19 +84,19 @@ def plan_file_run(
     Kubernetes when both that stage and the test can, otherwise on the one
     backend they share; an explicit backend runs it there or is an error.
     """
-    if hw not in {"auto", "rocm", "ppu"}:
+    if hw not in {"auto", "rocm", "sail"}:
         raise FileRunError(f"unsupported file-run hardware: {hw!r}")
     if cluster_backend != "auto" and cluster_backend not in CLUSTER_BACKENDS:
         raise FileRunError(
             f"unsupported cluster backend: {cluster_backend!r}; expected one of {['auto', *CLUSTER_BACKENDS]}"
         )
-    if hw == "ppu":
+    if hw == "sail":
         if image_repo != "flytiger-eco/miles-for-sail":
-            raise FileRunError("PPU file runs are only available in miles-for-sail")
+            raise FileRunError("SAIL file runs are only available in miles-for-sail")
         if cluster_backend != "auto":
-            raise FileRunError("PPU file runs do not accept --cluster-backend")
+            raise FileRunError("SAIL file runs do not accept --cluster-backend")
         if not re.fullmatch(r"dev-sail(-[0-9]{12})?", image_tag):
-            raise FileRunError("PPU file runs require dev-sail or dev-sail-YYYYMMDDHHMM")
+            raise FileRunError("SAIL file runs require dev-sail or dev-sail-YYYYMMDDHHMM")
     if hw == "rocm" and cluster_backend != "auto":
         raise FileRunError(
             f"--cluster-backend selects Ray or Kubernetes for a CUDA file; a ROCm file run has no such choice. "
@@ -114,11 +114,11 @@ def plan_file_run(
     registrations = [t for t in all_tests if t.filename == test_file]
     if not registrations:
         raise FileRunError(f"{test_file} has no CI registration; /rerun-test runs only registered test files")
-    # PPU reuses the GPU registration for sizing only. Never select a CUDA executor for it.
+    # SAIL reuses the GPU registration for sizing only. Never select a CUDA executor for it.
     requested = {
         "auto": {HWBackend.CPU, HWBackend.CUDA},
         "rocm": {HWBackend.ROCM},
-        "ppu": {HWBackend.CUDA},
+        "sail": {HWBackend.CUDA},
     }[hw]
     supported = [t for t in registrations if t.backend in requested]
     if not supported:
@@ -139,12 +139,12 @@ def plan_file_run(
         raise FileRunError(f"{test_file} is disabled: {registration.disabled}")
 
     timeout = file_timeout(registration.est_time, registration.labels, 1800)
-    if hw == "ppu":
+    if hw == "sail":
         if not test_file.startswith("tests/fast-gpu/") or registration.required_gpus != 1:
-            raise FileRunError("PPU reruns require a single-device tests/fast-gpu/ registration")
+            raise FileRunError("SAIL reruns require a single-device tests/fast-gpu/ registration")
         return {
-            "hw": "ppu",
-            "suite": "fast-ppu",
+            "hw": "sail",
+            "suite": "fast-sail",
             "num_gpus": "1",
             "container_image": f"ghcr.io/{image}",
             "timeout_seconds": str(timeout),
