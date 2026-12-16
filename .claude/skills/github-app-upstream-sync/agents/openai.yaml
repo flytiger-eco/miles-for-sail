@@ -1,0 +1,4 @@
+interface:
+  display_name: "GitHub App 上游同步"
+  short_description: "验证 GitHub App，保留本仓库工作流，同步上游并按需合并"
+  default_prompt: "用 $github-app-upstream-sync 检查当前仓库与上游，先预演同步并说明发布和合并需要的权限。"
