@@ -49,6 +49,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends rsync && \
 # sailify). Pins before SGLang #48942 lack the shared activation header.
 # SGLang #47588 fixes both activation math and HGCC flags. It moves the
 # inline flag filter into sail_flags.py. Only patch the older inline version.
+# DeepSeek V4.1 includes its FP4 helpers even when compiling the BF16 RoPE kernel.
 RUN set -eu; \
     git init /sgl-workspace/sglang; \
     cd /sgl-workspace/sglang; \
@@ -65,7 +66,14 @@ RUN set -eu; \
     if [ -f "$jit/loader.py" ] && [ ! -f "$jit/sail_flags.py" ]; then \
       git apply /tmp/sglang-patches/sglang_hgcc_sail_flags.patch; \
     fi; \
-    if [ -f python/sglang/kernels/jit/include/sgl_kernel/activation.cuh ]; then \
+    headers=python/sglang/kernels/jit/include/sgl_kernel; \
+    if [ -f "$headers/deepseek_v4/fp4_utils.cuh" ]; then \
+      patch=/tmp/sglang-patches/sglang_fp4_sail.patch; \
+      if ! git apply --reverse --check "$patch" 2>/dev/null; then \
+        git apply "$patch"; \
+      fi; \
+    fi; \
+    if [ -f "$headers/activation.cuh" ]; then \
       patch=/tmp/sglang-patches/sglang_activation_sail_math.patch; \
       if git apply --reverse --check "$patch" 2>/dev/null; then \
         echo "SGLang already has the SAIL activation math fix"; \
