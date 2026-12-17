@@ -259,12 +259,25 @@ def test_legacy_residual_gradients_survive_reentrant_checkpointing(monkeypatch):
     torch.testing.assert_close(run(), expected)
 
 
-def test_legacy_actor_validation():
+@pytest.mark.parametrize(
+    "options,overrides,tp,error",
+    [
+        ({}, {}, 1, None),
+        ({"train_backend": "torchtitan"}, {}, 1, "FSDP"),
+        ({"rollout_temperature": 0.7}, {}, 1, "temperature"),
+        ({}, {"dtype": "float16"}, 1, "BF16"),
+        ({}, {"enable_fp32_lm_head": True}, 1, "BF16"),
+        ({}, {"kv_cache_dtype": "fp8_e4m3"}, 1, "BF16"),
+        ({}, {"true_on_policy_contract": "formal"}, 1, "without a contract"),
+        ({}, {}, 2, "TP=1"),
+    ],
+)
+def test_legacy_actor_validation(options, overrides, tp, error):
     from miles.backends.fsdp_utils.arguments import validate_legacy_qwen3_alignment
 
     args = SimpleNamespace(
-        train_backend="fsdp",
-        rollout_temperature=1.0,
+        train_backend=options.get("train_backend", "fsdp"),
+        rollout_temperature=options.get("rollout_temperature", 1.0),
         true_on_policy_mode=True,
         deterministic_mode=True,
         bf16=True,
@@ -274,6 +287,7 @@ def test_legacy_actor_validation():
     )
     actor = make_sglang_config(
         dtype="auto",
+        kv_cache_dtype="auto",
         enable_fp32_lm_head=False,
         attention_backend="fa3",
         rl_on_policy_target="fsdp",
@@ -283,18 +297,7 @@ def test_legacy_actor_validation():
     reward = make_sglang_config().models[0].model_copy(update={"update_weights": False})
     reward.server_groups[0].overrides["attention_backend"] = "fa2"
     actor.models.append(reward)
-    config = SimpleNamespace(dtype=torch.bfloat16)
-    validate_legacy_qwen3_alignment(args, actor, config)
-    with pytest.raises(ValueError, match="BF16"):
-        validate_legacy_qwen3_alignment(args, actor, SimpleNamespace(dtype=torch.float16))
-    for key, value in (("dtype", "float16"), ("enable_fp32_lm_head", True), ("true_on_policy_contract", "formal")):
-        actor.models[0].server_groups[0].overrides[key] = value
-        with pytest.raises(ValueError):
-            validate_legacy_qwen3_alignment(args, actor, config)
-        del actor.models[0].server_groups[0].overrides[key]
-    args.rollout_temperature = 0.7
-    with pytest.raises(ValueError, match="temperature"):
-        validate_legacy_qwen3_alignment(args, actor, config)
-    args.train_backend = "torchtitan"
-    with pytest.raises(ValueError, match="FSDP"):
-        validate_legacy_qwen3_alignment(args, actor, config)
+    groups = actor.models[0].server_groups
+    groups[0] = groups[0].model_copy(update={"num_gpus_per_engine": tp, "overrides": overrides})
+    with pytest.raises(ValueError, match=error) if error else nullcontext():
+        validate_legacy_qwen3_alignment(args, actor, SimpleNamespace(dtype=torch.bfloat16))

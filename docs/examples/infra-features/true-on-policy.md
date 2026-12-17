@@ -121,7 +121,8 @@ FP32 sum before rounding the residual to BF16. FSDP preserves FP32 RoPE inputs, 
 SwiGLU uses the rollout forward kernel with an analytic backward. The torch scorer
 normalizes in FP32 and rounds selected scores to BF16. Attention still uses native FA3.
 This path requires dense BF16 Qwen3, default RoPE, head dimension 128, full causal
-attention, SiLU, zero attention dropout and rollout temperature 1. Training with a KV cache is unsupported.
+attention, SiLU, zero attention dropout and rollout temperature 1. Rollout requires TP=1 and a BF16 KV cache.
+Training with a KV cache is unsupported.
 
 ### Recorded GSM8K results
 

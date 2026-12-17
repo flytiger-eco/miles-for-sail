@@ -174,7 +174,19 @@ def load_fsdp_args(extra_args_provider=None):
 def validate_legacy_qwen3_alignment(args, sglang, hf_config) -> None:
     if args.train_backend != "fsdp":
         raise ValueError("--legacy-qwen3-precision-alignment requires the FSDP backend")
+    from miles.backends.sglang_utils.sglang_api_client import WorkerType
+
     actor = sglang.actor_value
+    if any(
+        group.tp_size != 1
+        for model in sglang.models
+        if model.update_weights
+        for group in model.server_groups
+        if group.worker_type != WorkerType.PLACEHOLDER
+    ):
+        raise ValueError("Legacy alignment requires rollout actor TP=1")
+    if actor("kv_cache_dtype") not in ("auto", "bf16", "bfloat16"):
+        raise ValueError("Legacy alignment requires a BF16 actor KV cache")
     dtype = actor("dtype")
     if dtype == "auto":
         dtype = str(hf_config.dtype).removeprefix("torch.") if hf_config is not None else None
