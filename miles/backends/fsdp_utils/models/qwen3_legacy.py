@@ -3,7 +3,6 @@
 from types import MethodType
 
 import torch
-from sglang.srt.layers.activation import silu_and_mul
 from transformers.integrations.flash_attention import flash_attention_forward
 from transformers.masking_utils import create_causal_mask
 from transformers.modeling_outputs import BaseModelOutputWithPast
@@ -26,12 +25,12 @@ def _norm_fp32(norm, x, residual):
 def _decoder_forward(
     self,
     hidden_states,
+    residual,
     attention_mask=None,
     position_ids=None,
     past_key_values=None,
     use_cache=False,
     position_embeddings=None,
-    residual=None,
     **kwargs,
 ):
     if residual is None:
@@ -89,12 +88,12 @@ def _model_forward(
     for decoder_layer in self.layers[: self.config.num_hidden_layers]:
         hidden_states, residual = decoder_layer(
             hidden_states,
+            residual,  # Reentrant checkpointing tracks only positional tensor inputs.
             attention_mask=causal_mask,
             position_embeddings=position_embeddings,
             position_ids=position_ids,
             past_key_values=past_key_values,
             use_cache=use_cache,
-            residual=residual,
             **kwargs,
         )
     hidden_states, _ = _norm_fp32(self.norm, hidden_states, residual)
@@ -128,16 +127,26 @@ def _apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
     return rotate(q), rotate(k)
 
 
+def _rollout_norm(x, weight, eps):
+    from sglang.srt.batch_invariant_ops import rms_norm_batch_invariant
+
+    return rms_norm_batch_invariant(x, weight, eps)
+
+
+def _rollout_swiglu(x):
+    from sglang.srt.layers.activation import silu_and_mul
+
+    return silu_and_mul(x)
+
+
 class _FusedRMSNorm(torch.autograd.Function):
     """Use the rollout RMSNorm kernel in forward and compute input and weight gradients analytically."""
 
     @staticmethod
     def forward(ctx, x, weight, eps):
-        from sglang.srt.batch_invariant_ops import rms_norm_batch_invariant
-
         ctx.save_for_backward(x, weight)
         ctx.eps = eps
-        return rms_norm_batch_invariant(x.contiguous(), weight.contiguous(), eps)
+        return _rollout_norm(x.contiguous(), weight.contiguous(), eps)
 
     @staticmethod
     def backward(ctx, grad_output):
@@ -164,7 +173,7 @@ class _FusedSwiGLU(torch.autograd.Function):
     @staticmethod
     def forward(ctx, gate, up):
         ctx.save_for_backward(gate, up)
-        return silu_and_mul(torch.cat((gate, up), dim=-1))
+        return _rollout_swiglu(torch.cat((gate, up), dim=-1))
 
     @staticmethod
     def backward(ctx, grad_output):
@@ -206,7 +215,7 @@ def _attention_forward(self, hidden_states, position_embeddings, attention_mask,
     return self.o_proj(out.reshape(*shape, -1).contiguous()), weights
 
 
-def apply_legacy_qwen3_precision_alignment(model, args) -> None:
+def apply_legacy_qwen3_precision_alignment(model) -> None:
     """Adapt this legacy Qwen3 FSDP instance while preserving global HF classes and the formal contract."""
     if model.config.model_type != "qwen3":
         raise ValueError("Legacy alignment requires dense Qwen3")
@@ -216,27 +225,10 @@ def apply_legacy_qwen3_precision_alignment(model, args) -> None:
         raise ValueError("Legacy Qwen3 precision alignment requires head_dim=128, SwiGLU and zero attention dropout")
     if any(layer.self_attn.sliding_window is not None for layer in model.model.layers):
         raise ValueError("Legacy Qwen3 precision alignment requires full causal attention")
-    if (
-        not args.true_on_policy_mode
-        or not args.backend.bf16
-        or args.backend.fp16
-        or args.backend.attn_implementation != "flash_attention_3"
-        or args.sglang.common_value("attention_backend") != "fa3"
-        or args.sglang.common_value("rl_on_policy_target") != "fsdp"
-        or args.sglang.common_value("true_on_policy_contract") is not None
-        or not args.sglang.common_value("enable_deterministic_inference")
-        or args.log_probs_backend != "torch"
-    ):
-        raise ValueError(
-            "--legacy-qwen3-precision-alignment requires legacy BF16 true-on-policy with HF flash_attention_3, "
-            "torch log-probs and deterministic SGLang fa3 targeting fsdp"
-        )
     base = model.model
     base.forward = MethodType(_model_forward, base)
     base.rotary_emb.forward = MethodType(_rotary_forward, base.rotary_emb)
     for layer in base.layers:
-        # Keep parameters in BF16 and preserve the shared FP32 cosine and sine inputs in FSDP.
-        layer._fsdp_preserve_input_dtypes = True
         layer.forward = MethodType(_decoder_forward, layer)
         layer.mlp.forward = MethodType(_mlp_forward, layer.mlp)
         layer.self_attn.forward = MethodType(_attention_forward, layer.self_attn)

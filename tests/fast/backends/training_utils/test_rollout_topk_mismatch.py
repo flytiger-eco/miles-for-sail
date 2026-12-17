@@ -29,7 +29,7 @@ def single_rank(monkeypatch: pytest.MonkeyPatch) -> None:
 def _args(log_probs_chunk_size: int = -1) -> Namespace:
     return Namespace(
         train_backend="fsdp",
-        backend=Namespace(bf16=False, fp16=False),
+        backend=Namespace(bf16=False, fp16=False, legacy_qwen3_precision_alignment=False),
         true_on_policy_mode=True,
         log_probs_chunk_size=log_probs_chunk_size,
         use_sampling_support_replay=False,
@@ -130,3 +130,13 @@ def test_backend_vocabulary_scope_preserves_matching_candidates(train_backend: s
 
     assert result["topk_logprob_abs_diff"][0].tolist() == [0.0] * RESPONSE_LEN
     assert result["topk_set_mismatch"][0].tolist() == [0.0] * RESPONSE_LEN
+
+
+def test_legacy_candidates_use_fp32_normalization():
+    args = _args(log_probs_chunk_size=2)
+    args.backend.bf16 = True
+    args.backend.legacy_qwen3_precision_alignment = True
+    logits = _logits().bfloat16()
+    batch = _batch(*_sampler_candidates(logits.float()))
+    result = get_rollout_topk_mismatch(logits, args=args, batch=batch)
+    assert result["topk_logprob_abs_diff"][0].tolist() == [0.0] * RESPONSE_LEN

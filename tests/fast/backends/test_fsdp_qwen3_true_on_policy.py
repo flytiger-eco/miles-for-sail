@@ -42,15 +42,15 @@ def test_qwen3_patch_changes_only_final_norm_and_is_idempotent():
     assert type(later_nonformal_model.model.norm) is modeling_qwen3.Qwen3RMSNorm
 
 
-def _tiny_config():
+def _tiny_config(num_layers=1, head_dim=8):
     return Qwen3Config(
         vocab_size=32,
         hidden_size=16,
         intermediate_size=32,
-        num_hidden_layers=1,
+        num_hidden_layers=num_layers,
         num_attention_heads=2,
         num_key_value_heads=1,
-        head_dim=8,
+        head_dim=head_dim,
     )
 
 
@@ -166,7 +166,9 @@ def test_qwen3_ref_model_uses_fp32_master_storage(monkeypatch):
 
     config = _tiny_config()
     args = SimpleNamespace(
-        backend=SimpleNamespace(attn_implementation="eager", fp16=False, keep_fp32_master=True),
+        backend=SimpleNamespace(
+            attn_implementation="eager", fp16=False, keep_fp32_master=True, legacy_qwen3_precision_alignment=False
+        ),
         true_on_policy_mode=True,
         sglang=make_sglang_config(true_on_policy_contract=QWEN3_DENSE_TRUE_ON_POLICY_V1.name),
     )
@@ -205,3 +207,94 @@ def test_qwen3_ref_model_uses_fp32_master_storage(monkeypatch):
     assert captured["sync_dtypes"]["model.embed_tokens.weight"] is torch.float32
     assert captured["sync_dtypes"]["model.layers.0.self_attn.q_proj.weight"] is torch.bfloat16
     assert {param.dtype for param in ref.parameters()} == {torch.float32}
+
+
+def _reference_norm(x, weight, eps):
+    return weight * x * torch.rsqrt(x.square().mean(-1, keepdim=True) + eps)
+
+
+def _reference_swiglu(x):
+    gate, up = x.chunk(2, dim=-1)
+    return torch.nn.functional.silu(gate) * up
+
+
+def test_legacy_backward_matches_native_autograd(monkeypatch):
+    from miles.backends.fsdp_utils.models import qwen3_legacy as legacy
+
+    monkeypatch.setattr(legacy, "_rollout_norm", _reference_norm)
+    monkeypatch.setattr(legacy, "_rollout_swiglu", _reference_swiglu)
+    x = torch.randn(5, 8, requires_grad=True)
+    weight = torch.randn(8, requires_grad=True)
+    up = torch.randn_like(x, requires_grad=True)
+    grad = torch.randn_like(x)
+    actual = legacy._FusedSwiGLU.apply(legacy._FusedRMSNorm.apply(x, weight, 1e-6), up)
+    expected = _reference_swiglu(torch.cat((_reference_norm(x, weight, 1e-6), up), -1))
+    inputs = (x, weight, up)
+    torch.testing.assert_close(actual, expected)
+    torch.testing.assert_close(torch.autograd.grad(actual, inputs, grad), torch.autograd.grad(expected, inputs, grad))
+
+
+def test_legacy_residual_gradients_survive_reentrant_checkpointing(monkeypatch):
+    from miles.backends.fsdp_utils.models import qwen3_legacy as legacy
+
+    def attention(module, q, k, v, mask, **kwargs):
+        out = torch.nn.functional.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
+        return out.transpose(1, 2), None
+
+    monkeypatch.setattr(legacy, "_rollout_norm", _reference_norm)
+    monkeypatch.setattr(legacy, "_rollout_swiglu", _reference_swiglu)
+    monkeypatch.setattr(legacy, "flash_attention_forward", attention)
+    config = _tiny_config(num_layers=3, head_dim=128)
+    model = modeling_qwen3.Qwen3ForCausalLM(config).train()
+    legacy.apply_legacy_qwen3_precision_alignment(model)
+
+    def run():
+        model.zero_grad(set_to_none=True)
+        logits = model(input_ids=torch.tensor([[1, 2, 3]]), use_cache=False).logits
+        logits.square().mean().backward()
+        return logits.detach(), [p.grad.clone() for p in model.parameters()]
+
+    expected = run()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": True})
+    torch.testing.assert_close(run(), expected)
+
+
+def test_legacy_actor_validation():
+    from miles.backends.fsdp_utils.arguments import validate_legacy_qwen3_alignment
+
+    args = SimpleNamespace(
+        train_backend="fsdp",
+        rollout_temperature=1.0,
+        true_on_policy_mode=True,
+        deterministic_mode=True,
+        bf16=True,
+        fp16=False,
+        attn_implementation="flash_attention_3",
+        log_probs_backend="torch",
+    )
+    actor = make_sglang_config(
+        dtype="auto",
+        enable_fp32_lm_head=False,
+        attention_backend="fa3",
+        rl_on_policy_target="fsdp",
+        true_on_policy_contract=None,
+        enable_deterministic_inference=True,
+    )
+    reward = make_sglang_config().models[0].model_copy(update={"update_weights": False})
+    reward.server_groups[0].overrides["attention_backend"] = "fa2"
+    actor.models.append(reward)
+    config = SimpleNamespace(dtype=torch.bfloat16)
+    validate_legacy_qwen3_alignment(args, actor, config)
+    with pytest.raises(ValueError, match="BF16"):
+        validate_legacy_qwen3_alignment(args, actor, SimpleNamespace(dtype=torch.float16))
+    for key, value in (("dtype", "float16"), ("enable_fp32_lm_head", True), ("true_on_policy_contract", "formal")):
+        actor.models[0].server_groups[0].overrides[key] = value
+        with pytest.raises(ValueError):
+            validate_legacy_qwen3_alignment(args, actor, config)
+        del actor.models[0].server_groups[0].overrides[key]
+    args.rollout_temperature = 0.7
+    with pytest.raises(ValueError, match="temperature"):
+        validate_legacy_qwen3_alignment(args, actor, config)
+    args.train_backend = "torchtitan"
+    with pytest.raises(ValueError, match="FSDP"):
+        validate_legacy_qwen3_alignment(args, actor, config)

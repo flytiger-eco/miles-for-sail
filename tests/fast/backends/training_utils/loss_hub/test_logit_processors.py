@@ -117,25 +117,33 @@ def test_qwen3_legacy_scoring_precision(monkeypatch, legacy):
         log_probs_chunk_size=-1,
         debug_unified_grad_fused_logprob=False,
     )
-    logits = torch.tensor([[[1, 2], [2, 3]]], dtype=torch.bfloat16, requires_grad=True)
+    args.log_probs_chunk_size = 1
+    logits = torch.tensor([[[0, 2], [1, 2], [2, 3]]], dtype=torch.bfloat16, requires_grad=True)
+    calls = []
+    normalize = torch.log_softmax
 
-    def score(chunk, tokens, group, **kwargs):
-        assert chunk.dtype == (torch.float32 if legacy else torch.bfloat16)
-        return chunk.log_softmax(-1).gather(-1, tokens[:, None]), None
+    def record(chunk, dim, **kwargs):
+        output = normalize(chunk, dim, **kwargs)
+        calls.append((chunk.shape[0], chunk.dtype, output.dtype))
+        return output
 
-    monkeypatch.setattr(logit_processors, "calculate_log_probs_and_entropy", score)
+    monkeypatch.setattr(torch, "log_softmax", record)
     result = logit_processors._torch_log_probs_and_entropy(
         logits,
         args=args,
-        unconcat_tokens=[torch.tensor([0, 1])],
-        total_lengths=[2],
-        response_lengths=[1],
+        unconcat_tokens=[torch.tensor([0, 1, 1])],
+        total_lengths=[3],
+        response_lengths=[2],
         with_entropy=False,
         entropy_requires_grad=False,
         max_seq_lens=None,
         rollout_sampling_mask=None,
     )
     scores = result["log_probs"][0]
+    dtype = torch.float32 if legacy else torch.bfloat16
+    assert calls == [(1, torch.bfloat16, dtype)] * 2
+    expected = normalize(logits[0, :2].to(dtype), -1)[:, 1].bfloat16()
+    assert torch.equal(scores, expected)
     assert scores.dtype == torch.bfloat16
     scores.sum().backward()
     assert logits.grad[0, 0].abs().sum() > 0

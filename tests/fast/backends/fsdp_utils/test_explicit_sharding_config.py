@@ -18,7 +18,7 @@ class TestExplicitShardingConfig:
         model.config = SimpleNamespace(tie_word_embeddings=True)
         calls: list[tuple[torch.nn.Module, dict]] = []
         monkeypatch.setattr(fsdp, "fully_shard", lambda module, **kwargs: calls.append((module, kwargs)))
-        args = SimpleNamespace(backend=SimpleNamespace(fp16=fp16))
+        args = SimpleNamespace(backend=SimpleNamespace(fp16=fp16, legacy_qwen3_precision_alignment=False))
 
         result = apply_fsdp2(model, args=args)
 
@@ -36,3 +36,17 @@ class TestExplicitShardingConfig:
             apply_fsdp2(torch.nn.Linear(2, 2))
 
         assert calls == []
+
+
+def test_legacy_decoder_preserves_fp32_rotary_inputs(monkeypatch):
+    model = torch.nn.Sequential(torch.nn.Embedding(4, 2), torch.nn.Linear(2, 2))
+    model._no_split_modules = ["Linear"]
+    model.config = SimpleNamespace(tie_word_embeddings=False)
+    policies = {}
+    monkeypatch.setattr(fsdp, "fully_shard", lambda module, **kwargs: policies.update({module: kwargs["mp_policy"]}))
+    args = SimpleNamespace(backend=SimpleNamespace(fp16=False, legacy_qwen3_precision_alignment=True))
+    apply_fsdp2(model, args=args)
+    assert policies[model].cast_forward_inputs
+    assert policies[model[0]].cast_forward_inputs
+    assert not policies[model[1]].cast_forward_inputs
+    assert policies[model[1]].param_dtype == torch.bfloat16

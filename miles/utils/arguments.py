@@ -352,7 +352,8 @@ def parse_args_and_get_parser(
         args.world_size = args.actor_num_nodes * args.actor_num_gpus_per_node
 
         if args.hf_checkpoint:
-            args.num_layers = resolve_fsdp_num_layers(load_hf_config(args.hf_checkpoint))
+            hf_config = load_hf_config(args.hf_checkpoint)
+            args.num_layers = resolve_fsdp_num_layers(hf_config)
         else:
             args.num_layers = None
         if args.routed_expert_qat is not None or args.rollout_routed_expert_format is not None:
@@ -445,6 +446,10 @@ def parse_args_and_get_parser(
     backend_values = {name: value for name, value in vars(args).items() if name in training_backend_arg_names}
     _validate_argument_ownership(args, parser=parser, training_backend_arg_names=training_backend_arg_names)
     sglang, sglang_scaling = SglangConfig.parse_args(args)
+    if backend in ("fsdp", "torchtitan") and args.legacy_qwen3_precision_alignment:
+        from miles.backends.fsdp_utils.arguments import validate_legacy_qwen3_alignment
+
+        validate_legacy_qwen3_alignment(args, sglang, hf_config if args.hf_checkpoint else None)
     raw_megatron = resolve_megatron_config(args, base_args=backend_values if backend == "megatron" else {})
     _disable_weight_update_check_on_trained_load(args, trainers=raw_megatron.trainers)
     check_output_store_args(args, sglang=sglang, megatron=raw_megatron)

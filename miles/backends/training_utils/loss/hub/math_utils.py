@@ -1069,6 +1069,7 @@ def calculate_log_probs_and_entropy(
     sampling_mask: torch.Tensor | None = None,
     temperature: float = 1.0,
     debug_unified_grad_fused_logprob: bool = False,
+    fp32_normalization: bool = False,
 ):
     if true_on_policy:
         assert temperature == 1.0, "true-on-policy scales logits in _iter_response_chunks"
@@ -1081,6 +1082,7 @@ def calculate_log_probs_and_entropy(
             chunk_size=chunk_size,
             vocab_size=vocab_size,
             sampling_mask=sampling_mask,
+            fp32_normalization=fp32_normalization,
         )
 
     logits = logits.contiguous()
@@ -1146,6 +1148,7 @@ def _calculate_log_probs_and_entropy_true_on_policy(
     chunk_size: int = -1,
     vocab_size: int | None = None,
     sampling_mask: torch.Tensor | None = None,
+    fp32_normalization: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """True-on-policy log-prob and entropy computation matching SGLang's scoring contract.
 
@@ -1161,6 +1164,7 @@ def _calculate_log_probs_and_entropy_true_on_policy(
             non-positive value processes all rows together.
         vocab_size: Real tokenizer vocab size. If provided, padded logits are
             truncated after the full-vocab gather and before ``log_softmax``.
+        fp32_normalization: Promote only the current row chunk for legacy sampling.
         sampling_mask: Optional local-vocabulary support used to normalize
             log-probabilities. Entropy remains normalized over the full vocab.
 
@@ -1201,7 +1205,8 @@ def _calculate_log_probs_and_entropy_true_on_policy(
     for chunk_index, (full_logits_chunk, tokens_chunk) in enumerate(
         zip(full_logits_chunks, tokens_chunks, strict=True)
     ):
-        log_probs_full = torch.log_softmax(full_logits_chunk, dim=-1)
+        dtype = torch.float32 if fp32_normalization else full_logits_chunk.dtype
+        log_probs_full = torch.log_softmax(full_logits_chunk, dim=-1, dtype=dtype)
         _maybe_dump_top_logprob_backward("log_probs_full", log_probs_full)
         log_prob_chunks.append(torch.gather(log_probs_full, dim=-1, index=tokens_chunk.unsqueeze(-1)).squeeze(-1))
 
@@ -1210,7 +1215,7 @@ def _calculate_log_probs_and_entropy_true_on_policy(
             entropy_log_probs = (
                 log_probs_full
                 if entropy_logits_chunk is full_logits_chunk
-                else torch.log_softmax(entropy_logits_chunk, dim=-1)
+                else torch.log_softmax(entropy_logits_chunk, dim=-1, dtype=dtype)
             )
             if not entropy_requires_grad:
                 entropy_log_probs = entropy_log_probs.detach()

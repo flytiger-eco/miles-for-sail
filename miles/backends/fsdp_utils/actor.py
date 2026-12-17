@@ -218,11 +218,11 @@ class FSDPTrainRayActor(TorchNativeTrainRayActor):
                 f"[Rank {dist.get_rank()}] Applied triton attention patch to {n} layer(s) of {checkpoint_path}"
             )
 
-        if getattr(self.args.backend, "legacy_qwen3_precision_alignment", False):
+        if self.args.backend.legacy_qwen3_precision_alignment:
             # Load the optional SGLang kernels only when legacy alignment is enabled.
             from miles.backends.fsdp_utils.models.qwen3_legacy import apply_legacy_qwen3_precision_alignment
 
-            apply_legacy_qwen3_precision_alignment(model, self.args)
+            apply_legacy_qwen3_precision_alignment(model)
         else:
             self.arch_adapter.patch_model(model, self.args)
         self.hub_kernels.bind(model)
@@ -495,9 +495,11 @@ def apply_fsdp2(model, mesh=None, cpu_offload=False, *, args, param_dtype=None, 
 
     # fully_shard each layer first, then the root model
     for module in modules:
-        if getattr(module, "_fsdp_preserve_input_dtypes", False):
+        if args.backend.legacy_qwen3_precision_alignment and not isinstance(module, torch.nn.Embedding):
             # RoPE cos/sin are shared FP32 inputs to these BF16 decoder layers.
-            policy = MixedPrecisionPolicy(param_dtype=param_dtype, reduce_dtype=reduce_dtype, cast_forward_inputs=False)
+            policy = MixedPrecisionPolicy(
+                param_dtype=param_dtype, reduce_dtype=reduce_dtype, cast_forward_inputs=False
+            )
             fully_shard(module, **{**fsdp_kwargs, "mp_policy": policy})
         else:
             fully_shard(module, **fsdp_kwargs)
