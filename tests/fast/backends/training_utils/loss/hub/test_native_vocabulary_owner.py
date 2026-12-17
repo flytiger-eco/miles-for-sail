@@ -16,6 +16,7 @@ class TestNativeVocabularyOwnership:
         """Native scoring retains its whole vocabulary without reading Megatron-only padding metadata."""
         args = make_args(loss_type=loss_type, true_on_policy_mode=loss_type != "score_centering")
         args.train_backend = "fsdp"
+        args.backend.legacy_qwen3_precision_alignment = False
         del args.backend.vocab_size
         logits = torch.tensor([[[0.0, 0.0, 2.0, 2.0]] * 3])
 
