@@ -14,6 +14,9 @@ from pathlib import Path
 import pytest
 from huggingface_hub import snapshot_download
 
+from miles.platforms import current_platform
+from miles.platforms.sail import SailPlatform
+
 _WORKER = Path(__file__).with_name("_p2p_weight_update_equivalence_worker.py")
 _REPO_ROOT = Path(__file__).parents[2]
 
@@ -25,6 +28,12 @@ def glm52_config_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return config_dir
 
 
+# Only the MXFP8 and NVFP4 paths require Blackwell kernels unavailable on PPU.
+_blackwell_only = pytest.mark.skipif(
+    isinstance(current_platform, SailPlatform), reason="PPU lacks Blackwell MXFP8 and NVFP4 kernels (#72)"
+)
+
+
 # each case in its own process: sglang keeps its server args and DeepGEMM choice in module globals
 @pytest.mark.parametrize(
     "fmt, extra_env, moe_runner_backend",
@@ -34,8 +43,8 @@ def glm52_config_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
         # DeepGEMM requantizes, so miles sends UE8M0 scales
         ("fp8_block", {"SGLANG_ENABLE_JIT_DEEPGEMM": "1"}, "auto"),
         ("fp8_block", {"SGLANG_ENABLE_JIT_DEEPGEMM": "0"}, "auto"),
-        ("mxfp8", {}, "auto"),
-        ("nvfp4", {}, "auto"),
+        pytest.param("mxfp8", {}, "auto", marks=_blackwell_only),
+        pytest.param("nvfp4", {}, "auto", marks=_blackwell_only),
     ],
     ids=["bf16", "fp8_block_ue8m0_scales", "fp8_block_fp32_scales", "mxfp8", "nvfp4"],
 )

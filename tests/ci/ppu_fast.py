@@ -16,6 +16,18 @@ from tests.ci.ci_policy import resolve_policy
 from tests.ci.ci_register import CIRegistry, HWBackend, collect_tests, discover_ci_files, file_timeout
 from tests.ci.run_suite import CI_SUITES, filter_tests
 
+# Skip before collection until the PPU image can install TorchTitan (torch >=2.14).
+# The shared torch-native offload test also has the torchtitan label and must still run.
+_TORCHTITAN = "TorchTitan requires torch >=2.14, the PPU image uses 2.13 (#72)"
+_PPU_SKIPS = {
+    "tests/fast-gpu/test_torchtitan_host_adamw.py": _TORCHTITAN,
+    "tests/fast-gpu/test_torchtitan_lora.py": _TORCHTITAN,
+    "tests/fast-gpu/test_torchtitan_lora_checkpoint.py": _TORCHTITAN,
+    "tests/fast-gpu/test_torchtitan_routing_replay.py": _TORCHTITAN,
+    # The quantizer imports CUTLASS at collection. P2P gates only its Blackwell cases.
+    "tests/fast-gpu/test_nvfp4_quantizer.py": "NVFP4 requires Blackwell SM10x CUTLASS kernels unavailable on PPU (#72)",
+}
+
 
 def select_files(registrations, cadence, labels, skipped):
     policy = resolve_policy(cadence, set(labels))
@@ -111,12 +123,22 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--devices", type=int)
     args = parser.parse_args()
-    groups = select_files(
+    selected = select_files(
         collect_tests(discover_ci_files()),
         os.environ["CI_CADENCE"],
         os.environ["CI_LABELS"].split(),
         os.environ.get("CI_SKIPPED", "").split(),
     )
+    groups = defaultdict(list)
+    for count, tests in selected.items():
+        for test in tests:
+            reason = _PPU_SKIPS.get(test.filename)
+            if reason is None:
+                groups[count].append(test)
+            elif args.devices is None:
+                record = dict(file=test.filename, status="skipped", reason=reason, seconds=0, exit_code=None)
+                print("PPU_RESULT", json.dumps(record))
+
     if args.devices is None:
         for count, tests in sorted(groups.items()):
             print(f"{count} PPU(s): {len(tests)} files, {sum(t.est_time for t in tests)}s estimated")
@@ -126,6 +148,8 @@ def main():
             print(f"devices={json.dumps(sorted(groups))}", file=output)
         return
 
+    if args.devices not in groups:
+        raise SystemExit(f"No runnable files for {args.devices} PPUs")
     tests = groups[args.devices]
     check_devices(args.devices)
     # cluster-task sets its own pod topology. Let each test start its local ranks.
