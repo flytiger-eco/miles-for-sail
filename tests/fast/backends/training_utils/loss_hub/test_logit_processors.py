@@ -99,3 +99,43 @@ class TestGetLogProbsAndEntropy:
 
         assert fused_cross_entropy_calls == [(True, True)]
         assert not result["log_probs"][0].requires_grad
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_qwen3_legacy_scoring_precision(monkeypatch, legacy):
+    state = SimpleNamespace(tp=SimpleNamespace(group=None), cp=SimpleNamespace(size=1))
+    monkeypatch.setattr(logit_processors, "get_parallel_state", lambda: state)
+    monkeypatch.setattr(context_parallel, "get_parallel_state", lambda: state)
+    args = Namespace(
+        backend=Namespace(legacy_qwen3_precision_alignment=legacy, bf16=True, fp16=False),
+        rollout_temperature=1.0,
+        train_backend="fsdp",
+        true_on_policy_mode=True,
+        qkv_format="thd",
+        allgather_cp=False,
+        loss_type="policy_loss",
+        log_probs_chunk_size=-1,
+        debug_unified_grad_fused_logprob=False,
+    )
+    logits = torch.tensor([[[1, 2], [2, 3]]], dtype=torch.bfloat16, requires_grad=True)
+
+    def score(chunk, tokens, group, **kwargs):
+        assert chunk.dtype == (torch.float32 if legacy else torch.bfloat16)
+        return chunk.log_softmax(-1).gather(-1, tokens[:, None]), None
+
+    monkeypatch.setattr(logit_processors, "calculate_log_probs_and_entropy", score)
+    result = logit_processors._torch_log_probs_and_entropy(
+        logits,
+        args=args,
+        unconcat_tokens=[torch.tensor([0, 1])],
+        total_lengths=[2],
+        response_lengths=[1],
+        with_entropy=False,
+        entropy_requires_grad=False,
+        max_seq_lens=None,
+        rollout_sampling_mask=None,
+    )
+    scores = result["log_probs"][0]
+    assert scores.dtype == torch.bfloat16
+    scores.sum().backward()
+    assert logits.grad[0, 0].abs().sum() > 0

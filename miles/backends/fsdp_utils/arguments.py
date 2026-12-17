@@ -46,6 +46,7 @@ class FSDPArgs:
     # Precision
     bf16: bool = True
     fp16: bool = False
+    legacy_qwen3_precision_alignment: bool = False  # Match deterministic SGLang FA3 sampling on dense BF16 Qwen3.
     # Activation recompute: --recompute-granularity full is Megatron's spelling of the same switch
     gradient_checkpointing: bool = False
     recompute_granularity: str | None = None

@@ -364,6 +364,7 @@ def _torch_log_probs_and_entropy(
 ) -> dict[str, list[torch.Tensor]]:
     """Each sample's response chunk through ``calculate_log_probs_and_entropy``."""
     parallel_state = get_parallel_state()
+    legacy_fp32_scoring = args.true_on_policy_mode and getattr(args.backend, "legacy_qwen3_precision_alignment", False)
     log_probs_list = []
     entropy_list = []
     response_chunks = _iter_response_chunks(
@@ -400,7 +401,7 @@ def _torch_log_probs_and_entropy(
                 entropy = entropy.detach()
         else:
             log_prob, entropy = calculate_log_probs_and_entropy(
-                logits_chunk,
+                logits_chunk.float() if legacy_fp32_scoring else logits_chunk,
                 tokens_chunk,
                 parallel_state.tp.group,
                 with_entropy=with_entropy,
@@ -412,6 +413,9 @@ def _torch_log_probs_and_entropy(
                 temperature=1.0 if args.true_on_policy_mode else args.rollout_temperature,
                 debug_unified_grad_fused_logprob=args.debug_unified_grad_fused_logprob,
             )
+            if legacy_fp32_scoring:
+                # The sampler normalizes in FP32 and Miles stores the selected scores in BF16.
+                log_prob = log_prob.to(logits_chunk.dtype)
 
         log_probs_list.append(log_prob.squeeze(-1))
         if with_entropy:

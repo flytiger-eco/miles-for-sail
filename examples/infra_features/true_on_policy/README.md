@@ -63,3 +63,70 @@ We will keep maintaining and enhancing this feature. More specifically, we will:
 
 * Further validate it with more experiments, and compare it with algorithmic fixes such as TIS.
 * Potentially scale it to larger scale models if it is proven to be effective.
+
+## Qwen3 on H200 with FSDP and FA3
+
+The minimal launcher now passes `--sglang-true-on-policy-contract qwen3_dense_true_on_policy_v1`.
+Without it, deterministic inference alone left SGLang and FSDP on different math paths.
+The original 256-token CI check reported summed training and rollout log probabilities
+of -111.277962 and -111.073647. The contract selects the BF16 LM head on SGLang and
+the dense Qwen3 precision policy on FSDP. It is separate from the choice of when to score.
+
+### Choose the comparison
+
+Run the minimal launcher to compare against scores returned during sampling.
+The initial eight-step check below refers to the first eight steps only.
+The debug mode skips evaluation and does not impose an eight-step limit.
+
+```bash
+MILES_SCRIPT_MODEL_NAME=Qwen3-0.6B MILES_SCRIPT_MODE=debug_minimal \
+  python examples/infra_features/true_on_policy/run_simple.py
+```
+
+For scores recomputed by SGLang on the completed sequence, use the launch plan
+with prefill rescoring (`--recompute-logprobs-via-prefill`).
+
+```bash
+python scripts/run_qwen3_4b.py full-train --model-name Qwen3-0.6B \
+  --train-backend fsdp --true-on-policy --true-on-policy-contract qwen3_dense_true_on_policy_v1 \
+  --mode debug_minimal --num-gpus-per-node 1 --hardware H200
+```
+
+For an existing FSDP job that must retain **legacy sampling without a contract**,
+replace the minimal launcher's `true_on_policy_args` with these training flags.
+Keep its deterministic environment variables. Omit both the contract and prefill rescoring.
+
+```bash
+--legacy-qwen3-precision-alignment --true-on-policy-mode --deterministic-mode \
+--attn-implementation flash_attention_3 --log-probs-backend torch \
+--sglang-enable-deterministic-inference --sglang-rl-on-policy-target fsdp \
+--sglang-attention-backend fa3
+```
+
+The legacy flag defaults to off. It adapts only the selected model instance.
+The first RMSNorm and Q/K norms use SGLang kernels. Residual normalization uses the
+FP32 sum before rounding the residual to BF16. FSDP preserves FP32 RoPE inputs, and
+SwiGLU uses the rollout forward kernel with an analytic backward. The torch scorer
+normalizes in FP32 and rounds selected scores to BF16. Attention still uses native FA3.
+This path requires dense BF16 Qwen3, default RoPE, head dimension 128, full causal
+attention, SiLU and zero attention dropout. Training with a KV cache is unsupported.
+
+### Recorded GSM8K results
+
+These runs used Qwen3-0.6B on one H200 with Miles v0.2.0 (8e419cc7), PyTorch
+2.14.1+cu130, Transformers 5.19.0 and SGLang 0.5.24.dev96+gfd01715.
+They are historical measurements of the fixes before porting to main.
+
+| Configuration | Steps | Observed agreement |
+| --- | ---: | --- |
+| Minimal launcher with contract, sampling scores | 8 | Zero train/rollout absolute difference at every step |
+| Launch plan with contract, prefill scores | 8 | Zero train/rollout absolute difference at every step |
+| Contract with prefill, 1,600 samples | 50 | 0 mismatches across 232,737 valid response tokens |
+| Legacy alignment, 320 samples | 20 | 0 mismatches across 48,089 valid response tokens, no nonfinite values |
+| Off, 1,600 samples | 50 | 241,895 mismatches across 241,929 valid response tokens |
+
+The longer audits checked training recomputation and policy-loss scores against
+rollout scores at valid response positions. The legacy run used four prompts,
+four samples per prompt, a 192-token response cap and seed 1234.
+The off run used FA2 for training, so it does not isolate the effect of the contract.
+Prefill results alone do not establish equality with the original decode scores.
