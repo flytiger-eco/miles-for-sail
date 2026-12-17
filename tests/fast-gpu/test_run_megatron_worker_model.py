@@ -103,6 +103,9 @@ class TestSharedStandaloneConfiguration:
             "worker",
             "--script-hf-checkpoint",
             str(tmp_path),
+            # Without --ref-load only bridge mode initializes from the HF checkpoint.
+            "--megatron-to-hf-mode",
+            "bridge",
             "--script-token-ids-file",
             "/tokens",
             "--script-role",
