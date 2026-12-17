@@ -4,6 +4,11 @@ name: ppu-linux-810-test
 
 on:
   workflow_dispatch:
+    inputs:
+      qwen35_e2e:
+        description: "Run Qwen3.5-35B-A3B GRPO + MTP on 8 cards instead of the 4-card UT suite"
+        type: boolean
+        default: false
   pull_request:
     branches:
       - v*
@@ -24,7 +29,7 @@ on:
       - 'docker/**'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.qwen35_e2e && '-qwen35' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -43,7 +48,7 @@ defaults:
 
 jobs:
   test:
-    name: ppu-test (810E 4 cards)
+    name: ${{ inputs.qwen35_e2e && 'Qwen3.5-35B-A3B E2E (810E 8 cards)' || 'ppu-test (810E 4 cards)' }}
     runs-on: k8s-runner-group-cpu-flytiger
     container:
       image: ghcr.io/actions/actions-runner:latest
@@ -73,6 +78,9 @@ jobs:
         run: |
           if test -f docker/Dockerfile.ppu; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif [[ "${{ inputs.qwen35_e2e }}" == "true" ]]; then
+            echo "::error::810E E2E requires docker/Dockerfile.ppu"
+            exit 1
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
             echo "810E UT skipped: docker/Dockerfile.ppu is absent; no tests were run." >> "$GITHUB_STEP_SUMMARY"
@@ -97,6 +105,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SHA: ${{ github.sha }}
           REF_NAME: ${{ github.ref_name }}
+          QWEN35_E2E: ${{ inputs.qwen35_e2e }}
         with:
           script: |
             const fs = require('node:fs');
@@ -162,6 +171,7 @@ jobs:
               build = runs.find(r => r.head_repository?.full_name === baseRepo &&
                 (isPR ? matchesPR(r) : r.head_branch === refName)) || null;
               if (!build) {
+                if (process.env.QWEN35_E2E === 'true') break;
                 core.info(`waiting for the image build to register (attempt ${i + 1}/20)`);
                 await new Promise(r => setTimeout(r, 30000));
               }
@@ -201,6 +211,12 @@ jobs:
               accepts: r => ['push', 'workflow_dispatch'].includes(r.event) &&
                 r.head_repository?.full_name === baseRepo,
             });
+            // A manual feature-branch run may have no build of its own.
+            if (process.env.QWEN35_E2E === 'true') {
+              const release = JSON.parse(fs.readFileSync('release-lock.json', 'utf8'))
+                .release_branch.replace(/^release\//, '');
+              if (release !== refName) scopes.push({ ...scopes[0], branch: release });
+            }
             for (const { branch, accepts } of scopes) {
               for await (const { data: runs } of github.paginate.iterator(
                 github.rest.actions.listWorkflowRuns, { ...workflow, branch, status: 'success' },
@@ -218,7 +234,7 @@ jobs:
             core.setFailed('no compatible published image found; run Build Miles Image with publishing enabled');
 
       - name: "810 run test cases"
-        if: ${{ steps.has_dockerfile.outputs.exists == 'true' }}
+        if: ${{ steps.has_dockerfile.outputs.exists == 'true' && !inputs.qwen35_e2e }}
         uses: flytiger-eco/shared-workflows/cluster-task@main
         with:
           nnodes: 0
@@ -249,3 +265,31 @@ jobs:
             echo "[ppu-miles-test] done (exit=$rc)"
             exit $rc
             PPU_MILES_TEST
+
+      - name: Run Qwen3.5-35B-A3B GRPO + MTP
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.qwen35_e2e }}
+        uses: flytiger-eco/shared-workflows/cluster-task@main
+        with:
+          nnodes: 0
+          nproc_per_node: 8
+          node_selector: ${{ env.NODE_SELECTOR }}
+          host_volumes: ${{ env.HOST_VOLUMES }}
+          image: ${{ steps.image.outputs.image }}
+          namespace: ${{ env.NAMESPACE }}
+          source_dir: ${{ env.SOURCE_DIR }}
+          timeout_minutes: 360
+          command: |
+            bash <<'PPU_QWEN35'
+            set -euo pipefail
+            cd "${{ env.SOURCE_DIR }}"
+            git config --global --add safe.directory "$PWD"
+            export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+            export HF_ENDPOINT=https://hf-mirror.com HF_HUB_DISABLE_XET=1 HF_HUB_OFFLINE=0
+            # Keep Ray on loopback. Engine activation also uses the pod IP.
+            POD_IP=$(hostname -i | awk '{print $1}')
+            export no_proxy="127.0.0.1,localhost,${POD_IP:?},${no_proxy:-${NO_PROXY:-}}"
+            export NO_PROXY="$no_proxy"
+            echo "810E E2E node=${NODE_NAME:-unknown} pod=$(hostname)"
+            ppu-smi
+            python3 -u .github/scripts/ppu/qwen35_e2e.py
+            PPU_QWEN35
