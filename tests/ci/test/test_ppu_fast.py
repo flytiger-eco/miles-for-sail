@@ -89,7 +89,8 @@ def test_file_result_requires_a_real_pass(tmp_path, monkeypatch, capsys, xml, co
     report = tmp_path / "report.xml"
     report.write_text(f"<testsuite>{xml}</testsuite>")
 
-    def run(cmd):
+    def run(cmd, *, cwd):
+        assert cwd is None
         assert cmd[4:6] == ["-m", "pytest"] and cmd[-1] == str(path)
         return ppu_fast.subprocess.CompletedProcess(cmd, code)
 
@@ -102,12 +103,50 @@ def test_torchrun_bootstrap_executes_as_a_script(tmp_path, monkeypatch):
     path = tmp_path / "test_dist.py"
     path.write_text("if __name__ == '__main__':\n    os.execvp('torchrun', ['torchrun', __file__])")
 
-    def run(cmd):
+    def run(cmd, *, cwd):
+        assert cwd is None
         assert cmd[3:] == [sys.executable, str(path)]
         return ppu_fast.subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(ppu_fast.subprocess, "run", run)
     assert ppu_fast.run_file(_test(str(path), ["precision"]), tmp_path / "unused.xml")
+
+
+@pytest.mark.parametrize(
+    "filename,code",
+    [
+        ("test_dsv41_thd_packing.py", 124),
+        ("test_fsdp_gated_deltanet_packing.py", 0),
+        ("test_lora_native_gdn.py", 0),
+    ],
+)
+def test_split_k_is_scoped_to_packing_subprocesses(tmp_path, monkeypatch, filename, code):
+    path = Path("tests/fast-gpu") / filename
+    source = path.read_text()
+    monkeypatch.chdir(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(source)
+    config = Path("acompute.cfg")
+    config.write_text("original\n")
+    report = Path("report.xml")
+    isolated = []
+
+    def run(cmd, *, cwd):
+        if filename == "test_lora_native_gdn.py":
+            assert cwd is None and cmd[-1] == str(path)
+        else:
+            isolated.append(Path(cwd))
+            assert (Path(cwd) / "acompute.cfg").read_text() == "IGEMM_SPLITK_SLICE=1\n"
+            assert cmd[-1] == str(path.resolve())
+        if "-m" in cmd:
+            assert f"--junitxml={report.resolve()}" in cmd
+            report.write_text("<testsuite><testcase/></testsuite>")
+        return subprocess.CompletedProcess(cmd, code)
+
+    monkeypatch.setattr(ppu_fast.subprocess, "run", run)
+    assert ppu_fast.run_file(_test(str(path), []), report) == (code == 0)
+    assert config.read_text() == "original\n"
+    assert all(not directory.exists() for directory in isolated)
 
 
 @pytest.mark.parametrize("changed", [False, True])

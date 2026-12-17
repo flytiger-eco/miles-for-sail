@@ -10,6 +10,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from contextlib import nullcontext
 from pathlib import Path
 
 from tests.ci.ci_policy import resolve_policy
@@ -26,6 +27,13 @@ _PPU_SKIPS = {
     "tests/fast-gpu/test_torchtitan_routing_replay.py": _TORCHTITAN,
     # The quantizer imports CUTLASS at collection. P2P gates only its Blackwell cases.
     "tests/fast-gpu/test_nvfp4_quantizer.py": "NVFP4 requires Blackwell SM10x CUTLASS kernels unavailable on PPU (#72)",
+}
+
+# Split-K can round the same BF16 rows differently at packed and standalone
+# sequence lengths in the DeepSeek grouped projection and Qwen K/V projections.
+_SINGLE_SLICE_FILES = {
+    "tests/fast-gpu/test_dsv41_thd_packing.py",
+    "tests/fast-gpu/test_fsdp_gated_deltanet_packing.py",
 }
 
 
@@ -82,16 +90,24 @@ def bootstraps_torchrun(path: Path) -> bool:
 
 
 def run_file(test: CIRegistry, report: Path) -> bool:
-    script = bootstraps_torchrun(Path(test.filename))
+    single_slice = test.filename in _SINGLE_SLICE_FILES
+    filename = str(Path(test.filename).resolve()) if single_slice else test.filename
+    script = bootstraps_torchrun(Path(filename))
     cmd = (
-        [sys.executable, test.filename]
+        [sys.executable, filename]
         if script
-        else [sys.executable, "-m", "pytest", "-q", "-rs", "--tb=short", f"--junitxml={report}", test.filename]
+        else [sys.executable, "-m", "pytest", "-q", "-rs", "--tb=short", f"--junitxml={report.absolute()}", filename]
     )
     limit = file_timeout(test.est_time, test.labels, 1800)
     print(f"Running {test.filename} (timeout {limit}s)", flush=True)
     start = time.monotonic()
-    result = subprocess.run(["timeout", "--kill-after=30s", f"{limit}s", *cmd])
+    # The PPU runtime reads acompute.cfg from the working directory at startup.
+    # Keep the checkout and other tests untouched, including on timeout.
+    with tempfile.TemporaryDirectory() if single_slice else nullcontext() as cwd:
+        if cwd is not None:
+            (Path(cwd) / "acompute.cfg").write_text("IGEMM_SPLITK_SLICE=1\n")
+            print(f"Disabled Split-K for {test.filename}", flush=True)
+        result = subprocess.run(["timeout", "--kill-after=30s", f"{limit}s", *cmd], cwd=cwd)
     status = "passed" if result.returncode == 0 else "failed"
     counts = {}
     if not script:
