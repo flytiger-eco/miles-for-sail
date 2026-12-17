@@ -1200,22 +1200,22 @@ def _calculate_log_probs_and_entropy_true_on_policy(
         tokens_chunks = (tokens,)
         entropy_logits_chunks = (entropy_logits,) if entropy_logits is not None else ()
 
+    def normalize_chunk(chunk: torch.Tensor) -> torch.Tensor:
+        return torch.log_softmax(chunk.float() if fp32_normalization else chunk, dim=-1)
+
     log_prob_chunks = []
     entropy_chunks = []
     for chunk_index, (full_logits_chunk, tokens_chunk) in enumerate(
         zip(full_logits_chunks, tokens_chunks, strict=True)
     ):
-        dtype = torch.float32 if fp32_normalization else full_logits_chunk.dtype
-        log_probs_full = torch.log_softmax(full_logits_chunk, dim=-1, dtype=dtype)
+        log_probs_full = normalize_chunk(full_logits_chunk)
         _maybe_dump_top_logprob_backward("log_probs_full", log_probs_full)
         log_prob_chunks.append(torch.gather(log_probs_full, dim=-1, index=tokens_chunk.unsqueeze(-1)).squeeze(-1))
 
         if with_entropy:
             entropy_logits_chunk = entropy_logits_chunks[chunk_index]
             entropy_log_probs = (
-                log_probs_full
-                if entropy_logits_chunk is full_logits_chunk
-                else torch.log_softmax(entropy_logits_chunk, dim=-1, dtype=dtype)
+                log_probs_full if entropy_logits_chunk is full_logits_chunk else normalize_chunk(entropy_logits_chunk)
             )
             if not entropy_requires_grad:
                 entropy_log_probs = entropy_log_probs.detach()

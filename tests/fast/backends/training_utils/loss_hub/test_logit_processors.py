@@ -141,7 +141,7 @@ def test_qwen3_legacy_scoring_precision(monkeypatch, legacy):
     )
     scores = result["log_probs"][0]
     dtype = torch.float32 if legacy else torch.bfloat16
-    assert calls == [(1, torch.bfloat16, dtype)] * 2
+    assert calls == [(1, dtype, dtype)] * 2
     expected = normalize(logits[0, :2].to(dtype), -1)[:, 1].bfloat16()
     assert torch.equal(scores, expected)
     assert scores.dtype == torch.bfloat16
