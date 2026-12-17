@@ -1,6 +1,6 @@
 # Miles-for-SAIL v0.2.0 PPU image (build context: repository root)
 
-ARG PPU_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.1-2.13.0-ubuntu24.04-cuda13.0-py312-20261103
+ARG PPU_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:2.13.0-ubuntu24.04-cuda13.0-py312-v2.2.2
 FROM ${PPU_BASE_IMAGE} AS sources
 
 WORKDIR /root/
@@ -51,6 +51,24 @@ RUN set -eu; \
 
 FROM sources AS runtime
 
+# DeepEP 2.3 dynamically links sailSHMEM instead of bundling it statically.
+ARG NVSHMEM_URL=https://pkg.flytiger-eco.com/artifactory/generic-local/NVSHMEM/v2.3.0/nvshmem-3.7.2-v13_ubuntu2404-v2.3.0.tar.gz
+ARG NVSHMEM_SHA256=3f0dafbeef425c0c11ef0ceb339f4186b0a7d74e3a56e26a8e50835ebb7c5220
+RUN curl -fsSL -o /tmp/sailshmem.tar.gz "${NVSHMEM_URL}" && \
+    echo "${NVSHMEM_SHA256}  /tmp/sailshmem.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/sailshmem.tar.gz -C /opt && \
+    rm -f /tmp/sailshmem.tar.gz && \
+    printf 'source /opt/sailSHMEM/envsetup.sh\n' > /etc/profile.d/sailshmem.sh && \
+    chmod 0644 /etc/profile.d/sailshmem.sh
+
+ENV SAILSHMEM_HOME=/opt/sailSHMEM \
+    SAILSHMEM_DIR=/opt/sailSHMEM \
+    NVSHMEM_HOME=/opt/sailSHMEM/nvshmem_wrapper \
+    NVSHMEM_DIR=/opt/sailSHMEM/nvshmem_wrapper
+
+ENV LD_LIBRARY_PATH=/opt/sailSHMEM/nvshmem_wrapper/lib:/opt/sailSHMEM/lib:${LD_LIBRARY_PATH} \
+    LIBRARY_PATH=/opt/sailSHMEM/nvshmem_wrapper/lib:${LIBRARY_PATH}
+
 # The platform sdist builds against system setuptools; packaging must be new
 # enough for canonicalize_version(strip_trailing_zero=...) before installing it.
 RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip \
@@ -61,6 +79,13 @@ RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip \
     pip install --no-deps --index-url https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple \
         'sglang_kernel==0.4.10+v0.1.0.ppu2.2.1' && \
     python3 -c 'from importlib.metadata import version; assert version("sglang-kernel") == "0.4.10+v0.1.0.ppu2.2.1"'
+
+# The SDK 2.2.2 base image omits torchvision; Step 5 pins it into the runtime
+# constraints, so restore the platform build here.
+RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip \
+    pip install --no-deps --index-url https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple \
+        'torchvision==0.28.0+v0.1.0.ppu2.2.0' && \
+    python3 -c 'from importlib.metadata import version; assert version("torchvision") == "0.28.0+v0.1.0.ppu2.2.0"'
 
 # =====================================================================
 # Step 4: Install patched source trees
@@ -187,7 +212,7 @@ RUN bash -e -o pipefail -c 'source "${PPU_SDK:-/usr/local/PPU_SDK}/envsetup.sh" 
     for spec in \
         "cuda-bindings cuda_bindings 13.0.0+v0.1.0.ppu2.2.0 234b2a6337c119c70bd8d9f9f5a3e25208dc79311b9a43c091e00d0493dc1774" \
         "cuda-python cuda_python 13.0.0+v0.1.0.ppu2.2.0 0156360a75ca7fbba608f8c22e9164ad2a56b3cc3c5827fead4a1c944825db4b" \
-        "deep-ep deep_ep 2.2.1+v0.1.0.ppu2.2.0 da480a5bade4d79a85f3c53969389fb2edaf881f311aee26d7a5fb896a03b51e"; do \
+        "deep-ep deep_ep 2.3.0+v0.1.0.ppu2.2.1 46ec38705c70fb767c6dd930475f9cfb05604ee6be22fa4043b92fbe47e06034"; do \
         read -r project package version digest <<< "$spec"; \
         file="$package-$version.tar.gz"; \
         curl -fsSL -o "$file" "${PPU_PIP_INDEX%/simple}/$project/$version/$file"; \
@@ -195,7 +220,8 @@ RUN bash -e -o pipefail -c 'source "${PPU_SDK:-/usr/local/PPU_SDK}/envsetup.sh" 
         MAX_JOBS=8 python3 -m pip wheel --no-cache-dir --no-deps --no-build-isolation \
             --wheel-dir /tmp/ppu-built-wheels "./$file"; \
     done; \
-    python3 -m pip install --no-index --no-deps /tmp/ppu-built-wheels/*.whl'
+    python3 -m pip install --no-index --no-deps /tmp/ppu-built-wheels/*.whl; \
+    python3 -c "import deep_ep"'
 
 RUN --mount=type=cache,id=miles-v020-ppu-pip,target=/root/.cache/pip set -eu; \
     pip install --no-deps --index-url "${PPU_PIP_INDEX}" 'transformer_engine==2.18.0+v0.2.0.ppu2.2.0'; \
