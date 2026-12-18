@@ -62,6 +62,42 @@ def test_ppu_schedule_honors_cadence_and_stage_exclusions(cron):
     assert selected_by_device == ({} if cron == "0 15 * * 0" else {1: [regular, nightly]})
 
 
+@pytest.mark.parametrize(
+    "labels, selected",
+    [
+        ([], False),
+        (["run-ci"], False),
+        (["run-ci-ckpt"], False),
+        (["run-ci-short"], True),
+        (["run-ci-mooncake"], True),
+        (["run-ci-image"], True),
+        (["run-ci-all"], True),
+    ],
+)
+def test_gsm8k_follows_registered_labels_outside_fast_matrix(labels, selected, monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    regs = ppu_fast.collect_tests([ppu_fast._GSM8K])
+    assert ppu_fast.select_gsm8k(regs, "regular", labels, []) is selected
+    assert ppu_fast.select_files(regs, "regular", labels, []) == {}
+
+
+@pytest.mark.parametrize("cron", ci_policy.SCHEDULE_POLICIES)
+def test_gsm8k_follows_scheduled_stage_filter(cron, monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    regs = ppu_fast.collect_tests([ppu_fast._GSM8K])
+    policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
+    selected = ppu_fast.select_gsm8k(regs, policy.cadence, policy.raw_labels, policy.skipped_stages)
+    assert selected == (cron != "0 15 * * 0")
+
+
+def test_gsm8k_accepts_only_the_enabled_two_device_recipe():
+    other = _test("tests/e2e/short/test_other.py", ["short"], devices=2)
+    disabled = _test(ppu_fast._GSM8K, ["short"], devices=2, disabled="paused")
+    assert not ppu_fast.select_gsm8k([other, disabled], "regular", ["run-ci-all"], [])
+    with pytest.raises(ValueError, match="two-device"):
+        ppu_fast.select_gsm8k([_test(ppu_fast._GSM8K, ["short"], devices=4)], "regular", ["run-ci-all"], [])
+
+
 def test_ppu_planner_reports_skipped_files_without_reserving_devices(tmp_path, monkeypatch, capsys):
     titan = _test("tests/fast-gpu/test_torchtitan_host_adamw.py", ["torchtitan"])
     nvfp4 = _test("tests/fast-gpu/test_nvfp4_quantizer.py", ["precision"], devices=2)
@@ -88,7 +124,7 @@ def test_ppu_planner_reports_skipped_files_without_reserving_devices(tmp_path, m
     assert all(row["status"] == "skipped" and row["reason"] for row in skips)
     assert all("#81" in reasons[test.filename] for test in known_issues)
     assert [line for line in lines if line.startswith("tests/")] == [shared.filename]
-    assert output.read_text().strip() == "devices=[2]"
+    assert output.read_text().splitlines() == ["devices=[2]", "gsm8k=false"]
 
 
 @pytest.mark.parametrize(
@@ -327,3 +363,26 @@ def test_ppu_gates_same_repository_prs_and_default_branch_schedules():
     assert jobs["run"]["if"] == "needs.plan.outputs.devices != '[]'"
     assert jobs["run"]["strategy"]["fail-fast"] is False
     assert jobs["run"]["steps"][-1]["with"]["nproc_per_node"] == "${{ matrix.devices }}"
+
+
+def test_gsm8k_has_one_owner_on_main_prs():
+    workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
+    jobs = yaml.safe_load((workflows / "_run-ppu-fast.yml").read_text())["jobs"]
+    docker = yaml.safe_load((workflows / "ppu-docker-build.yml").read_text())["jobs"]
+    paths = next(step for step in jobs["plan"]["steps"] if step.get("id") == "paths")
+    inputs = next(step for step in docker["changes"]["steps"] if step.get("id") == "inputs")
+    assert paths["if"] == "github.event_name == 'pull_request' && github.base_ref == 'main'"
+    assert paths["run"] in inputs["run"]
+    assert "needs.changes.outputs.train == 'true'" in docker["training"]["if"]
+    assert (
+        "steps.plan.outputs.gsm8k == 'true' && steps.paths.outputs.train != 'true'" in jobs["plan"]["outputs"]["gsm8k"]
+    )
+    assert jobs["gsm8k"]["if"] == "needs.plan.outputs.gsm8k == 'true'"
+    assert jobs["gsm8k"]["uses"] == docker["training"]["uses"] == "./.github/workflows/ppu-training.yml"
+    assert set(jobs["gsm8k"]["secrets"]) == {"PPU_UT_ROOT"}
+    assert "PPU_UT_ROOT" not in str(jobs["run"])
+    gate = yaml.safe_load((workflows / "ppu-training.yml").read_text())["jobs"]["image"]["if"]
+    assert (
+        "github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+        in gate
+    )

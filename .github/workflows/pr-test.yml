@@ -243,6 +243,8 @@ jobs:
       contents: read
       packages: read
     uses: ./.github/workflows/_run-ppu-fast.yml
+    secrets:
+      PPU_UT_ROOT: ${{ secrets.PPU_UT_ROOT }}
     with:
       cadence: ${{ needs.resolve-ci-policy.outputs.cadence }}
       raw_labels: ${{ needs.resolve-ci-policy.outputs.raw_labels }}

@@ -31,12 +31,7 @@ jobs:
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             # The checkout is the test merge commit. Its first parent is the PR base.
             base=HEAD^1
-            if ! git diff --quiet "$base" HEAD -- \
-              .github/workflows/ppu-training.yml \
-              scripts/models/qwen2.5-0.5B.py tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py \
-              docker/sail_patch/; then
-              echo "train=true" >> "$GITHUB_OUTPUT"
-            fi
+            bash .github/scripts/ppu/gsm8k-paths.sh
           fi
           build=true
           if git rev-parse --verify --quiet "${base}^{commit}" >/dev/null && git diff --quiet "$base" HEAD -- docker/; then
