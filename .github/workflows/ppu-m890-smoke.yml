@@ -26,23 +26,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       packages: read
     outputs:
       ref: ${{ steps.resolve.outputs.ref }}
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/resolve-dependency-refs
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Resolve dev-sail by digest to avoid a stale node cache
+      - name: Resolve the PPU image by digest
         id: resolve
         shell: bash
-        run: |
-          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
-          digest=$(docker buildx imagetools inspect "$repo:dev-sail" --raw | sha256sum | cut -d' ' -f1)
-          echo "ref=$repo@sha256:$digest" >> "$GITHUB_OUTPUT"
-          echo "dev-sail = $repo@sha256:$digest"
+        run: bash .github/actions/resolve-dependency-refs/resolve-ppu-image.sh dev-sail
 
   smoke:
     needs: image

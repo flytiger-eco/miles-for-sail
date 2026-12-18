@@ -23,6 +23,9 @@ _REPO_ROOT = Path(__file__).parents[2]
 
 @pytest.fixture(scope="module")
 def glm52_config_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    if isinstance(current_platform, SailPlatform):
+        # PPU workers can be offline. Pin zai-org/GLM-5.2 at cf457fa734ab149ffef225f80893eb38c6ff5cdc.
+        return Path(__file__).parent / "fixtures" / "glm-5.2"
     config_dir = tmp_path_factory.mktemp("glm52_config")
     snapshot_download("zai-org/GLM-5.2", allow_patterns=["config.json"], local_dir=config_dir)
     return config_dir
