@@ -25,8 +25,8 @@ jobs:
   plan:
     if: >-
       github.repository == 'flytiger-eco/miles-for-sail' &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) &&
       github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 55
@@ -62,10 +62,12 @@ jobs:
         run: |
           repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           tag=dev-sail
-          current=$(python3 docker/image_inputs.py --variant sail --rev HEAD)
-          base=$(python3 docker/image_inputs.py --variant sail --rev HEAD^1)
-          if [[ "$base" != "$current" ]]; then
-            tag="pr-${PR_NUMBER}-sail"
+          if [[ -n "$PR_NUMBER" ]]; then
+            current=$(python3 docker/image_inputs.py --variant sail --rev HEAD)
+            base=$(python3 docker/image_inputs.py --variant sail --rev HEAD^1)
+            if [[ "$base" != "$current" ]]; then
+              tag="pr-${PR_NUMBER}-sail"
+            fi
           fi
           # The image build runs independently. Check the immutable digest so
           # neither a previous push nor a concurrent tag change can win the race.
@@ -81,7 +83,7 @@ jobs:
                 break
               fi
             fi
-            echo "Waiting for $tag at image inputs $current"
+            echo "Waiting for $tag${current:+ at image inputs $current}"
             sleep 45
           done
           echo "ref=$ref" >> "$GITHUB_OUTPUT"

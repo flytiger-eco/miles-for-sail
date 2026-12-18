@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.ci import ppu_fast
+from tests.ci import ci_policy, ppu_fast
 from tests.ci.ci_register import CIRegistry, HWBackend, register_cpu_ci
 
 register_cpu_ci(est_time=1, suite="stage-a-cpu", labels=[])
@@ -47,6 +47,17 @@ def test_same_pr_policy_selects_fast_files_once_and_preserves_device_count():
     for labels in (["run-ci-fsdp", "run-ci-precision"], ["run-ci-image"], ["run-ci-all"]):
         assert select(registrations, "regular", labels, []) == {1: [fast], 2: [pair]}
     assert select(registrations, "nightly", ["nightly"], []) == {1: [fast, nightly], 2: [pair]}
+
+
+@pytest.mark.parametrize("cron", ci_policy.SCHEDULE_POLICIES)
+def test_ppu_schedule_honors_cadence_and_stage_exclusions(cron):
+    regular = _test("tests/fast-gpu/test_regular.py", ["precision"])
+    nightly = _test("tests/fast-gpu/test_nightly.py", ["precision"], nightly=True)
+    e2e = _test("tests/e2e/test_training.py", ["precision"])
+    policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
+    groups = ppu_fast.select_files([regular, nightly, e2e], policy.cadence, policy.raw_labels, policy.skipped_stages)
+    # Sunday gives dual-backend suites a second pass. The fast suite only runs on Ray.
+    assert groups == ({} if cron == "0 15 * * 0" else {1: [regular, nightly]})
 
 
 def test_ppu_planner_reports_skipped_files_without_reserving_devices(tmp_path, monkeypatch, capsys):
@@ -156,18 +167,20 @@ def test_split_k_is_scoped_to_packing_subprocesses(tmp_path, monkeypatch, filena
     assert all(not directory.exists() for directory in isolated)
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_pins_matching_sail_image(tmp_path, changed):
+@pytest.mark.parametrize(
+    "pr_number,base_hash,tag",
+    [("42", "current", "dev-sail"), ("42", "base", "pr-42-sail"), ("", "base", "dev-sail")],
+)
+def test_pins_matching_sail_image(tmp_path, pr_number, base_hash, tag):
     root = Path(__file__).resolve().parents[3]
     plan = yaml.safe_load((root / ".github/workflows/_run-ppu-fast.yml").read_text())["jobs"]["plan"]
     step = next(step for step in plan["steps"] if step.get("id") == "image")
     output = tmp_path / "output"
     # The first PR digest has stale inputs. Only a later publication can satisfy the planner.
-    tag = "pr-42-sail" if changed else "dev-sail"
     stub = """
     python3() {
         case "$*" in
-            *" --rev HEAD^1") echo "$BASE_HASH" ;;
+            *" --rev HEAD^1") [[ -n "$PR_NUMBER" ]] || return 1; echo "$BASE_HASH" ;;
             *" --rev HEAD") echo current ;;
             *) command python3 "$@" ;;
         esac
@@ -176,7 +189,7 @@ def test_pins_matching_sail_image(tmp_path, changed):
     docker() {
         if [[ "$5" == --raw ]]; then
             [[ "$4" == "ghcr.io/example/miles:$EXPECTED_TAG" ]] || exit 1
-            if [[ "$BASE_HASH" == current || -e "$GITHUB_OUTPUT.retried" ]]; then printf fresh; else printf old; fi
+            if [[ "$EXPECTED_TAG" == dev-sail || -e "$GITHUB_OUTPUT.retried" ]]; then printf fresh; else printf old; fi
         else
             [[ "$4" == ghcr.io/example/miles@sha256:* ]] || exit 1
             hash=stale
@@ -194,25 +207,36 @@ def test_pins_matching_sail_image(tmp_path, changed):
             **os.environ,
             "GITHUB_OUTPUT": str(output),
             "GITHUB_REPOSITORY": "example/miles",
-            "PR_NUMBER": "42",
-            "BASE_HASH": "base" if changed else "current",
+            "PR_NUMBER": pr_number,
+            "BASE_HASH": base_hash,
             "EXPECTED_TAG": tag,
         },
     )
     assert output.read_text().strip() == "ref=ghcr.io/example/miles@sha256:" + hashlib.sha256(b"fresh").hexdigest()
-    assert (tmp_path / "output.retried").exists() == changed
+    assert (tmp_path / "output.retried").exists() == (tag != "dev-sail")
 
 
-def test_ppu_only_runs_for_same_repository_prs_after_the_cpu_gate():
+def test_ppu_gates_same_repository_prs_and_default_branch_schedules():
     workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
     caller = yaml.safe_load((workflows / "pr-test.yml").read_text())["jobs"]["ppu-fast"]
-    assert "github.event_name == 'pull_request'" in caller["if"]
-    assert "github.event.pull_request.head.repo.full_name == github.repository" in caller["if"]
+    jobs = yaml.safe_load((workflows / "_run-ppu-fast.yml").read_text())["jobs"]
+    for gate in (caller["if"], jobs["plan"]["if"]):
+        assert "github.repository == 'flytiger-eco/miles-for-sail'" in gate
+        assert (
+            "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
+            in gate
+        )
+        assert (
+            "github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+            in gate
+        )
+        assert "workflow_dispatch" not in gate
+    assert "!inputs.ref" in caller["if"]
     assert "needs.stage-a-cpu.result == 'success'" in caller["if"]
     assert "needs.resolve-ci-policy.outputs.bypass_fastfail" in caller["if"]
     for key in ("raw_labels", "cadence", "skipped_stages"):
         assert f"needs.resolve-ci-policy.outputs.{key}" in caller["with"][key]
-    jobs = yaml.safe_load((workflows / "_run-ppu-fast.yml").read_text())["jobs"]
-    assert "github.repository == 'flytiger-eco/miles-for-sail'" in jobs["plan"]["if"]
+    assert "github.actor != 'dependabot[bot]'" in jobs["plan"]["if"]
+    assert jobs["run"]["if"] == "needs.plan.outputs.devices != '[]'"
     assert jobs["run"]["strategy"]["fail-fast"] is False
     assert jobs["run"]["steps"][-1]["with"]["nproc_per_node"] == "${{ matrix.devices }}"

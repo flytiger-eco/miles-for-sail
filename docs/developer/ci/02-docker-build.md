@@ -104,7 +104,7 @@ TPU does not use this priority; see [TPU](/developer/ci/platforms/tpu#environmen
 
 Same-repository PR builds publish `pr-<number>-sail` to `ghcr.io/<owner>/<repo>` (lowercase). Each successful rebuild updates that PR's tag. Fork PRs and PR runs triggered by Dependabot only build the image. A qualifying push to `main` publishes `dev-sail` and `dev-sail-<YYYYMMDDHHMM>`.
 
-The label-selected fast PPU tests use `dev-sail` when the SAIL input hash matches the base. When it changes, the planner waits for `pr-<number>-sail` with the matching `miles.image-inputs` label and pins that digest before allocating devices.
+Fast PPU tests use `dev-sail` on scheduled runs and on PRs whose SAIL input hash matches the base. When a PR changes that hash, the planner waits for `pr-<number>-sail` with the matching `miles.image-inputs` label. All shards share one image digest pinned before device allocation.
 
 For eligible same-repository PRs, `ppu-docker-build.yml` calls `ppu-training.yml` when the training workflow, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-PPU training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-sail` digest.
 
