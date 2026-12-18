@@ -59,33 +59,7 @@ jobs:
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         shell: bash
-        run: |
-          repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          tag=dev-sail
-          current=$(python3 docker/image_inputs.py --variant sail --rev HEAD)
-          base=$(python3 docker/image_inputs.py --variant sail --rev HEAD^1)
-          if [[ "$base" != "$current" ]]; then
-            tag="pr-${PR_NUMBER}-sail"
-          fi
-          # The image build runs independently. Check the immutable digest so
-          # neither a previous push nor a concurrent tag change can win the race.
-          while true; do
-            if digest=$(docker buildx imagetools inspect "$repo:$tag" --raw | sha256sum | cut -d' ' -f1); then
-              ref="$repo@sha256:$digest"
-              if [[ "$tag" == dev-sail ]]; then
-                break
-              fi
-              published=$(docker buildx imagetools inspect "$ref" --format '{{ json .Image }}' |
-                python3 docker/image_inputs.py --read-label)
-              if [[ "$published" == "$current" ]]; then
-                break
-              fi
-            fi
-            echo "Waiting for $tag at image inputs $current"
-            sleep 45
-          done
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-          echo "$tag = $ref"
+        run: bash .github/actions/resolve-dependency-refs/resolve-ppu-image.sh
 
   run:
     needs: plan

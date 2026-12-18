@@ -156,6 +156,90 @@ def test_split_k_is_scoped_to_packing_subprocesses(tmp_path, monkeypatch, filena
     assert all(not directory.exists() for directory in isolated)
 
 
+@pytest.mark.parametrize(
+    "workflow,job,step_id",
+    [
+        ("_run-ppu-fast.yml", "plan", "image"),
+        ("ppu-m890-smoke.yml", "image", "resolve"),
+        ("ppu-training.yml", "image", "resolve"),
+        ("run-ci-file.yml", "resolve-file-run", "ppu-image"),
+    ],
+)
+def test_ppu_baseline_precedes_all_tags(tmp_path, workflow, job, step_id):
+    root = Path(__file__).resolve().parents[3]
+    steps = yaml.safe_load((root / ".github/workflows" / workflow).read_text())["jobs"][job]["steps"]
+    step = next(s for s in steps if s.get("id") == step_id)
+    directory = Path(".github/actions/resolve-dependency-refs")
+    (tmp_path / directory).mkdir(parents=True)
+    script = directory / "resolve-ppu-image.sh"
+    (tmp_path / script).write_bytes((root / script).read_bytes())
+    digest = "sha256:" + "a" * 64
+    (tmp_path / directory / "sail-ci.json").write_text(json.dumps({"ppu_digest": digest}))
+    repo = "flytiger-eco/miles-for-sail"
+    output = tmp_path / "output"
+    stub = """
+    docker() {
+        [[ "$*" == "buildx imagetools inspect $EXPECTED --raw" ]] || exit 2
+        return "$INSPECT_STATUS"
+    }
+    export -f docker
+    """
+    for status in (1, 0):
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", stub + step["run"]],
+            cwd=tmp_path,
+            timeout=5,
+            env={
+                **os.environ,
+                "GITHUB_REPOSITORY": repo,
+                "GITHUB_OUTPUT": str(output),
+                "TAG": "pr-42-sail",
+                "IMAGE": f"ghcr.io/{repo}:dev-sail",
+                "PR_NUMBER": "42",
+                "EXPECTED": f"ghcr.io/{repo}@{digest}",
+                "INSPECT_STATUS": str(status),
+            },
+        )
+        assert result.returncode == status
+        if status:
+            assert not output.exists()
+    assert output.read_text().strip() == f"ref=ghcr.io/{repo}@{digest}"
+
+
+def test_cpu_baseline_is_downstream_only_and_respects_overrides(tmp_path):
+    path = Path(__file__).resolve().parents[3] / ".github/actions/resolve-dependency-refs/action.yml"
+    resolver = yaml.safe_load(path.read_text())["runs"]["steps"][0]["run"]
+    baseline = {"sglang_commit": "a" * 40, "megatron_commit": "b" * 40}
+    (tmp_path / "sail-ci.json").write_text(json.dumps(baseline))
+    output = tmp_path / "output"
+
+    def resolve(repo="flytiger-eco/miles-for-sail", megatron=""):
+        output.write_text("")
+        subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", resolver],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "GITHUB_REPOSITORY": repo,
+                "GITHUB_ACTION_PATH": str(tmp_path),
+                "GITHUB_OUTPUT": str(output),
+                "INPUT_MEGATRON_PR": megatron,
+                "INPUT_SGLANG_PR": "",
+                "PR_BODY": "",
+            },
+            check=True,
+        )
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    assert resolve() == {"ci_sglang_pr": "a" * 40, "ci_megatron_pr": "b" * 40}
+    assert resolve(megatron="#123") == {"ci_sglang_pr": "a" * 40, "ci_megatron_pr": "refs/pull/123/head"}
+    assert resolve("radixark/miles") == {"ci_sglang_pr": "sglang-miles", "ci_megatron_pr": "miles-main"}
+    (tmp_path / "release-lock.json").write_text(
+        json.dumps({"sglang_commit": "release-s", "megatron_commit": "release-m"})
+    )
+    assert resolve() == {"ci_sglang_pr": "release-s", "ci_megatron_pr": "release-m"}
+
+
 @pytest.mark.parametrize("changed", [False, True])
 def test_pins_matching_sail_image(tmp_path, changed):
     root = Path(__file__).resolve().parents[3]
@@ -184,6 +268,7 @@ def test_pins_matching_sail_image(tmp_path, changed):
             printf '{"config":{"Labels":{"miles.image-inputs":"%s"}}}' "$hash"
         fi
     }
+    export -f docker python3 sleep
     """
     subprocess.run(
         ["bash", "-eo", "pipefail", "-c", stub + step["run"]],
