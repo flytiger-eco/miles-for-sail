@@ -49,10 +49,15 @@ def test_same_pr_policy_selects_fast_files_once_and_preserves_device_count():
     assert select(registrations, "nightly", ["nightly"], []) == {1: [fast, nightly], 2: [pair]}
 
 
-def test_ppu_planner_reports_unsupported_files_without_reserving_devices(tmp_path, monkeypatch, capsys):
+def test_ppu_planner_reports_skipped_files_without_reserving_devices(tmp_path, monkeypatch, capsys):
     titan = _test("tests/fast-gpu/test_torchtitan_host_adamw.py", ["torchtitan"])
     nvfp4 = _test("tests/fast-gpu/test_nvfp4_quantizer.py", ["precision"], devices=2)
     shared = _test("tests/fast-gpu/test_torch_native_offload.py", ["torchtitan", "fsdp"], devices=2)
+    known_issues = [
+        _test("tests/fast-gpu/test_kimi_k31_dsa_cp.py", ["precision"], devices=2),
+        _test("tests/fast-gpu/test_qwen3_8_next_ops.py", ["miles-plugin"]),
+        _test("tests/fast-gpu/test_lora_native_gdn.py", ["lora"], devices=2),
+    ]
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setenv("CI_CADENCE", "regular")
@@ -60,14 +65,16 @@ def test_ppu_planner_reports_unsupported_files_without_reserving_devices(tmp_pat
     monkeypatch.delenv("CI_SKIPPED", raising=False)
     monkeypatch.setattr(sys, "argv", ["ppu_fast"])
     monkeypatch.setattr(ppu_fast, "discover_ci_files", lambda: [])
-    monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: [titan, nvfp4, shared])
+    monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: [titan, nvfp4, shared, *known_issues])
 
     ppu_fast.main()
     lines = capsys.readouterr().out.splitlines()
     skips = [json.loads(line.removeprefix("PPU_RESULT ")) for line in lines if line.startswith("PPU_RESULT ")]
-    assert {row["file"] for row in skips} == {titan.filename, nvfp4.filename}
+    reasons = {row["file"]: row["reason"] for row in skips}
+    assert set(reasons) == {test.filename for test in [titan, nvfp4, *known_issues]}
     assert all(row["status"] == "skipped" and row["reason"] for row in skips)
-    assert shared.filename in lines
+    assert all("#81" in reasons[test.filename] for test in known_issues)
+    assert [line for line in lines if line.startswith("tests/")] == [shared.filename]
     assert output.read_text().strip() == "devices=[2]"
 
 

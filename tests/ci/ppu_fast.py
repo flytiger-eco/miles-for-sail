@@ -27,6 +27,9 @@ _PPU_SKIPS = {
     "tests/fast-gpu/test_torchtitan_routing_replay.py": _TORCHTITAN,
     # The quantizer imports CUTLASS at collection. P2P gates only its Blackwell cases.
     "tests/fast-gpu/test_nvfp4_quantizer.py": "NVFP4 requires Blackwell SM10x CUTLASS kernels unavailable on PPU (#72)",
+    "tests/fast-gpu/test_kimi_k31_dsa_cp.py": "Re-enable when the CP=1 reference supports 96 heads (#81)",
+    "tests/fast-gpu/test_qwen3_8_next_ops.py": "Recheck the file timeout after JIT compilation optimizations (#81)",
+    "tests/fast-gpu/test_lora_native_gdn.py": "Recheck the FP32 gate gradient after the FLA update (#81)",
 }
 
 # Split-K can round the same BF16 rows differently at packed and standalone
