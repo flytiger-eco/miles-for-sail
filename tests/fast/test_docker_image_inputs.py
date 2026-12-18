@@ -15,6 +15,10 @@ def test_dockerfile_and_requirements_are_inputs():
     assert image_inputs._matches("docker/patch/cu13/some.patch")
 
 
+def test_sail_tracks_tile_kernels_patch():
+    assert image_inputs._matches("docker/patch/tile_kernels_target.patch", variant="sail")
+
+
 def test_rocm_dockerfile_is_not_a_cu13_input():
     """pr-test.yml builds the cu13 image only; ROCm has its own pipeline."""
     assert not image_inputs._matches("docker/Dockerfile.rocm")

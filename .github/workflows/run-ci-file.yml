@@ -243,10 +243,7 @@ jobs:
         shell: bash
         env:
           IMAGE: ${{ steps.resolve.outputs.container_image }}
-        run: |
-          digest=$(docker buildx imagetools inspect "$IMAGE" --raw | sha256sum | cut -d' ' -f1)
-          echo "ref=${IMAGE%:*}@sha256:$digest" >> "$GITHUB_OUTPUT"
-          echo "$IMAGE = sha256:$digest"
+        run: bash .github/actions/resolve-dependency-refs/resolve-ppu-image.sh "${IMAGE##*:}"
 
   run-cuda-file:
     needs: resolve-file-run

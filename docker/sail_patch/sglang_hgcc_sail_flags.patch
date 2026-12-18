@@ -1,0 +1,27 @@
+# Backport the HGCC option handling from sgl-project/sglang#47588
+# (806ce2cfa9df57a47d6ac5f82efcbc449606e7df) to the older inline filter.
+# SGLang TopK passes -Xptxas=--split-compile=0 as a single argument.
+
+--- a/python/sglang/kernels/jit/utils/compile/loader.py
++++ b/python/sglang/kernels/jit/utils/compile/loader.py
+@@ -247,6 +247,9 @@
+ # -Xcompiler, --use_fast_math, --expt-relaxed-constexpr and
+ # --expt-extended-lambda; the genuinely unsupported options are the
+ # nvcc-specific code-generation and ptxas ones below.
+-_HGCC_DROP_WITH_ARG = frozenset({"-Xptxas"})
+-_HGCC_DROP_PREFIX = ("-gencode", "--generate-code")
++_HGCC_DROP_WITH_ARG = frozenset(
++    {"-Xptxas", "--ptxas-options", "-gencode", "--generate-code"}
++)
++_HGCC_DROP_PREFIX = tuple(option + "=" for option in sorted(_HGCC_DROP_WITH_ARG))
++_HGCC_DROP_FLAGS = frozenset({"-Wno-deprecated-declarations"})
+
+@@ -265,7 +268,7 @@ def _filter_hgcc_cuda_flags(flags: List[str]) -> List[str]:
+             skip_next = True
+             dropped.append(flag)
+             continue
+-        if flag.startswith(_HGCC_DROP_PREFIX):
++        if flag in _HGCC_DROP_FLAGS or flag.startswith(_HGCC_DROP_PREFIX):
+             dropped.append(flag)
+             continue
+         kept.append(flag)
