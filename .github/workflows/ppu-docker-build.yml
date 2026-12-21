@@ -15,6 +15,7 @@ jobs:
     outputs:
       build: ${{ steps.inputs.outputs.build }}
       train: ${{ steps.inputs.outputs.train }}
+      four_card: ${{ steps.inputs.outputs.four_card }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,6 +27,11 @@ jobs:
         shell: bash
         env:
           PUSH_BEFORE: ${{ github.event.before }}
+          FOUR_CARD: >-
+            ${{ github.repository == 'flytiger-eco/miles-for-sail' &&
+                github.event_name == 'pull_request' &&
+                github.event.pull_request.head.repo.full_name == github.repository &&
+                github.actor != 'dependabot[bot]' && contains(github.event.pull_request.title, '[ppu-4]') }}
         run: |
           base=$PUSH_BEFORE
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
@@ -46,6 +52,11 @@ jobs:
               build=false
             fi
           fi
+          # A four-card PR always tests a fresh, pinned image.
+          if [[ "$FOUR_CARD" == true ]]; then
+            build=true
+            echo "four_card=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
   build:
@@ -56,6 +67,8 @@ jobs:
       cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    outputs:
+      four_card_image: ${{ steps.image.outputs.ref }}
     permissions:
       contents: read
       packages: write
@@ -110,7 +123,23 @@ jobs:
           if [[ "$PUSH_IMAGE" == true ]]; then
             options+=(--push)
           fi
+          if [[ "${{ needs.changes.outputs.four_card }}" == true ]]; then
+            options+=(--build-arg SAIL_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch@sha256:6301b0696fcf1ac9e97118680841869007554d12ae985aa4b727aa87a4c65488
+                      --build-arg SGLANG_COMMIT=486f3f51860944fb9db3a69c2a5c27d964793fd4
+                      --build-arg MEGATRON_COMMIT=1deb830fa87d6a2c45f7f2bd1874c895dd395177)
+          fi
           python docker/build.py "${options[@]}"
+
+      - name: Resolve one image for all six runs
+        if: needs.changes.outputs.four_card == 'true'
+        id: image
+        shell: bash
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="pr-${{ github.event.pull_request.number }}-sail"
+          digest=$(docker buildx imagetools inspect "$repo:$tag" --raw | sha256sum | cut -d' ' -f1)
+          echo "ref=$repo@sha256:$digest" >> "$GITHUB_OUTPUT"
+          echo "$tag = $repo@sha256:$digest"
 
   training:
     needs: [changes, build]
@@ -128,3 +157,42 @@ jobs:
       image_tag: ${{ needs.build.result == 'success' && format('pr-{0}-sail', github.event.pull_request.number) || 'dev-sail' }}
     secrets:
       PPU_UT_ROOT: ${{ secrets.PPU_UT_ROOT }}
+
+  four-card:
+    needs: [changes, build]
+    if: needs.changes.outputs.four_card == 'true'
+    runs-on: k8s-runner-group-cpu-flytiger
+    container: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 130
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        test:
+          - test_qwen3_4B_variable_gbs.py
+          - test_glm47_flash/test_spec_mtptrain_r3_bf16_sgl_tp4_meg_tp2pp2.py
+          - test_qwen3_30B_A3B/test_r3_deepep.py
+          - test_qwen3_30B_A3B/test_nospec_nor3_bf16_sgl_tp4_meg_tp2cp2.py
+          - test_glm47_flash/test_spec_mtptrain_r3_bf16_sgl_tp2_meg_tp1cp2_disagg.py
+          - test_glm47_flash/test_nospec_r3_bf16_deepep_sgl_dpattn2x2_meg_tp2cp2_bshd.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run Megatron E2E on four PPUs
+        uses: flytiger-eco/shared-workflows/cluster-task@66338b3ca51e5042e46be4a0de1d9a5528eeb7ae
+        with:
+          namespace: ppu-sched
+          node_selector: board-type=ZW-M890P
+          nnodes: 0
+          nproc_per_node: 4
+          image: ${{ needs.build.outputs.four_card_image }}
+          timeout_minutes: 120
+          extra_env: PPU_UT_ROOT=${{ secrets.PPU_UT_ROOT }}
+          command: |
+            set -euo pipefail
+            cd "$SOURCE_DIR"
+            echo "Testing ${{ github.sha }} on ${NODE_NAME:-unknown}"
+            bash .github/scripts/ppu/four_card.sh '${{ matrix.test }}'

@@ -108,6 +108,8 @@ For eligible same-repository PRs, `ppu-docker-build.yml` calls `ppu-training.yml
 
 The job copies cached inputs from the NAS into a temporary directory, downloads missing files from pinned snapshots and caches them without replacing existing files. It runs `tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py` directly with the Hugging Face Hub offline.
 
+On a same-repository PR to `flytiger-eco/miles-for-sail:main`, include `[ppu-4]` in the title when opening the PR or pushing a revision to request the four-PPU suite. The workflow builds a PR image with pinned base, SGLang and Megatron revisions even when no image inputs changed. All six Megatron recipes use that digest. Each runs in a fresh pod on four ZW-M890P devices. Jobs run serially and a failure leaves the other jobs eligible. The shared `PPU_UT_ROOT` cache must contain Qwen3-4B, Qwen3-30B-A3B, GLM-4.7-Flash, dapo-math-17k and aime-2024 for offline use.
+
 The Zhenwu-M890 image supports Megatron training with the base image's SAIL torch 2.13. TorchTitan requires torch 2.14 or newer. To build locally from the repository root, run:
 
 ```bash
