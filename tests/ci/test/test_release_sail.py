@@ -68,6 +68,7 @@ esac
                 "DIGEST": DIGEST,
                 "SOURCE_TAG": "dev-sail",
                 "VERSION": VERSION,
+                "DRY_RUN": "false",
                 **overrides,
             },
             capture_output=True,
@@ -128,3 +129,28 @@ def test_verify_after_publication_and_reject_conflicting_retry(promote, tmp_path
 def test_invalid_input_stops_before_registry_access(promote, tmp_path, inputs):
     assert promote(**inputs).returncode != 0
     assert not (tmp_path / "calls").exists()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_preview_uses_read_access_and_never_publishes(promote, tmp_path, existing):
+    jobs = WORKFLOW["jobs"]
+    assert jobs["preview"]["permissions"] == {"packages": "read"}
+    assert jobs["preview"]["steps"] == jobs["promote"]["steps"]
+    assert jobs["promote"]["if"].endswith("&& !inputs.dry_run")
+    assert jobs["preview"]["if"].endswith("&& inputs.dry_run")
+    if existing:
+        (tmp_path / "target").write_bytes(MANIFEST)
+    result = promote(DRY_RUN="true")
+    assert result.returncode == 0, result.stderr
+    assert "imagetools create" not in (tmp_path / "calls").read_text()
+    assert (tmp_path / "target").exists() == existing
+    summary = (tmp_path / "summary").read_text()
+    assert TARGET in summary and DIGEST in summary
+    assert ("unchanged" if existing else "create") in summary
+
+
+def test_preview_rejects_conflicting_target(promote, tmp_path):
+    (tmp_path / "target").write_bytes(b"original")
+    assert promote(DRY_RUN="true").returncode != 0
+    assert (tmp_path / "target").read_bytes() == b"original"
+    assert "imagetools create" not in (tmp_path / "calls").read_text()

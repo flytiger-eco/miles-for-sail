@@ -149,4 +149,6 @@ gh workflow run release-sail.yml --repo flytiger-eco/miles-for-sail --ref main \
   -f source_tag=dev-sail-202612140656 -f prerelease_version=0.1.2+v0.1.0-rc.1
 ```
 
+To preview, add `-f dry_run=true`. The read-only job resolves the source digest, reports whether the target would be created or reused, and rejects a conflicting tag. A later promotion resolves the source again. Select a timestamped source to avoid a moving development tag.
+
 This example creates the GHCR tag `ghcr.io/flytiger-eco/miles-for-sail:0.1.2-v0.1.0-rc.1-sail`. The workflow copies the selected manifest by digest and verifies that the version tag resolves to the same digest. A retry accepts an existing tag only if its digest matches. The Actions summary includes the digest-pinned pull command. This operation publishes only a container tag.
