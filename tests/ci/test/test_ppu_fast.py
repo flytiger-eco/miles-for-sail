@@ -99,9 +99,30 @@ def test_gsm8k_path_ownership_preserves_other_registered_recipes(monkeypatch):
     by_label = ppu_fast.select_gsm8k(regs, "regular", labels, [], path_owned=True)
     assert sorted(by_label) == sorted(ppu_fast._GSM8K_FILES - {ppu_fast._GSM8K})
     assert ppu_fast.training_recipe("").filename == ppu_fast._GSM8K
-    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 4]
+    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 4, 8]
     with pytest.raises(ValueError, match="Unsupported"):
         ppu_fast.training_recipe("tests/e2e/short/test_other.py")
+
+
+@pytest.mark.parametrize("cron", ci_policy.SCHEDULE_POLICIES)
+def test_all_gsm8k_files_follow_stage_exclusions(cron, monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    files = sorted(ppu_fast._GSM8K_FILES)
+    regs = ppu_fast.collect_tests(files)
+    policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
+    selected = ppu_fast.select_gsm8k(regs, policy.cadence, policy.raw_labels, policy.skipped_stages)
+    assert sorted(selected) == ([] if cron == "0 15 * * 0" else files)
+
+
+def test_legacy_gsm8k_uses_eight_devices_and_its_registered_labels(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    file = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_legacy_api.py"
+    recipe = ppu_fast.training_recipe(file)
+    assert recipe.required_gpus == 8
+    for label in ["run-ci-short", "run-ci-mooncake"]:
+        assert ppu_fast.select_gsm8k([recipe], "regular", [label], []) == [file]
+        assert not ppu_fast.select_gsm8k([recipe], "regular", [label], [recipe.suite])
+    assert not ppu_fast.select_gsm8k([recipe], "regular", ["run-ci-eval"], [])
 
 
 def test_gsm8k_eval_uses_its_own_labels_and_stage(monkeypatch):
