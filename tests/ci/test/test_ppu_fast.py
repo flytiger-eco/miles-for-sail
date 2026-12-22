@@ -116,7 +116,29 @@ def test_file_result_requires_a_real_pass(tmp_path, monkeypatch, capsys, xml, co
 
     monkeypatch.setattr(ppu_fast.subprocess, "run", run)
     assert ppu_fast.run_file(_test(str(path), ["precision"]), report) == (status == "passed")
-    assert json.loads(capsys.readouterr().out.split("PPU_RESULT ")[1])["status"] == status
+    record = json.loads(capsys.readouterr().out.split("PPU_RESULT ")[1])
+    assert record["status"] == status
+    assert record["devices"] == 1 and record["estimated_seconds"] == 10
+    assert record["timeout_seconds"] > 0 and record["exit_code"] == code
+
+
+def test_shard_reports_measured_time_even_on_failure(monkeypatch, capsys):
+    regs = [_test(f"tests/fast-gpu/test_{i}.py", ["precision"], devices=2) for i in range(2)]
+    monkeypatch.setenv("CI_CADENCE", "regular")
+    monkeypatch.setenv("CI_LABELS", "run-ci-precision")
+    monkeypatch.delenv("CI_SKIPPED", raising=False)
+    monkeypatch.setattr(sys, "argv", ["ppu_fast", "--devices", "2"])
+    monkeypatch.setattr(ppu_fast, "discover_ci_files", lambda: [])
+    monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: regs)
+    monkeypatch.setattr(ppu_fast, "check_devices", lambda count: None)
+    monkeypatch.setattr(ppu_fast, "run_file", lambda test, report: test == regs[0])
+    ticks = iter([7.0, 10.25])
+    monkeypatch.setattr(ppu_fast, "time", type("Clock", (), {"monotonic": ticks.__next__}))
+    with pytest.raises(SystemExit) as result:
+        ppu_fast.main()
+    assert result.value.code == 1
+    summary = json.loads(capsys.readouterr().out.split("PPU_SHARD ")[1].splitlines()[0])
+    assert summary == dict(devices=2, files=2, passed=1, estimated_seconds=20, seconds=3.25, device_seconds=6.5)
 
 
 def test_torchrun_bootstrap_executes_as_a_script(tmp_path, monkeypatch):
