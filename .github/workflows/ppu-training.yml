@@ -80,27 +80,46 @@ jobs:
 
             # Stage only the inputs. Keep the shared NAS path out of the test's logs.
             mountpoint -q /mnt/wl_nas && [[ /mnt/wl_nas -ef /wl_nas ]] || { echo "Missing NAS mount"; exit 1; }
-            root=$(realpath -m "${PPU_UT_ROOT:?}")
+            # NAS tool errors can include private directories, even when the root is masked.
+            nas() {
+              "$@" 2>/dev/null || { echo "NAS operation failed ($1)" >&2; return 1; }
+            }
+            root=$(nas realpath -m "${PPU_UT_ROOT:?}")
             unset PPU_UT_ROOT
             [[ $root == /mnt/wl_nas/* ]] || { echo "Invalid PPU_UT_ROOT"; exit 1; }
-            mkdir -p "$root"
+            nas mkdir -p "$root"
             work=$(mktemp -d)
             trap 'rm -rf -- "$work"' EXIT
             export MILES_SCRIPT_MODEL_DIR="$work" MILES_SCRIPT_DATA_DIR="$work"
 
-            stage_inputs() {
-              local kind=$1 repo=$2 revision=$3 name=${2##*/} cache file
-              local -a missing=()
-              shift 3
-              cache=$(find "$root" -type d -name "$name")
-              [[ $cache != *$'\n'* ]] || { echo "Ambiguous NAS cache for $name"; exit 1; }
+            # Report both manifests before a failed model download can hide dataset misses.
+            check_inputs() {
+              local name=${1##*/} cache file
+              shift
+              cache=$(nas find "$root" -type d -name "$name") || return 1
+              [[ $cache != *$'\n'* ]] || { echo "Ambiguous NAS cache for $name" >&2; return 1; }
               cache=${cache:-"$root/$name"}
-              [[ ! -L $cache ]] || { echo "Unexpected symlink for $name"; exit 1; }
-              mkdir -p "$cache" "$work/$name"
+              [[ ! -L $cache ]] || { echo "Unexpected symlink for $name" >&2; return 1; }
+              for file in "$@"; do
+                [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file" >&2; return 1; }
+                if [[ -f $cache/$file ]]; then
+                  echo "NAS HIT $file" >&2
+                else
+                  echo "NAS MISS $file" >&2
+                fi
+              done
+              printf '%s\n' "$cache"
+            }
+
+            stage_inputs() {
+              local cache=$1 kind=$2 repo=$3 revision=$4 name=${3##*/} file
+              local -a missing=()
+              shift 4
+              nas mkdir -p "$cache" "$work/$name"
               for file in "$@"; do
                 [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file"; exit 1; }
                 if [[ -f $cache/$file ]]; then
-                  cp "$cache/$file" "$work/$name/"
+                  nas cp "$cache/$file" "$work/$name/"
                 else
                   missing+=("$file")
                 fi
@@ -108,12 +127,18 @@ jobs:
               if (( ${#missing[@]} )); then
                 HF_HUB_OFFLINE=0 hf download "$repo" "${missing[@]}" --repo-type "$kind" \
                   --revision "$revision" --local-dir "$work/$name"
-                rsync -r --ignore-existing --exclude=.cache "$work/$name/" "$cache/"
+                nas rsync -r --ignore-existing --exclude=.cache "$work/$name/" "$cache/"
               fi
             }
-            stage_inputs model Qwen/Qwen2.5-0.5B-Instruct 7ae557604adf67be50417f59c2c2f167def9a775 \
-              config.json generation_config.json merges.txt model.safetensors tokenizer.json tokenizer_config.json vocab.json
-            stage_inputs dataset zhuzilin/gsm8k 0cbd9f31d91ac21a7613dcbc7fef992adac459ae train.parquet test.parquet
+
+            model=Qwen/Qwen2.5-0.5B-Instruct
+            dataset=zhuzilin/gsm8k
+            model_files=(config.json generation_config.json merges.txt model.safetensors tokenizer.json tokenizer_config.json vocab.json)
+            data_files=(train.parquet test.parquet)
+            model_cache=$(check_inputs "$model" "${model_files[@]}")
+            data_cache=$(check_inputs "$dataset" "${data_files[@]}")
+            stage_inputs "$model_cache" model "$model" 7ae557604adf67be50417f59c2c2f167def9a775 "${model_files[@]}"
+            stage_inputs "$data_cache" dataset "$dataset" 0cbd9f31d91ac21a7613dcbc7fef992adac459ae "${data_files[@]}"
 
             echo "Testing ${{ github.sha }} on two PPUs"
             python3 -u tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py
