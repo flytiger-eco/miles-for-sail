@@ -26,13 +26,17 @@ from miles.backends.sglang_utils.arguments import validate_args as sglang_valida
 from miles.backends.sglang_utils.sglang_config import SglangConfig
 from miles.backends.sglang_utils.sglang_scaling_config import SglangScalingConfig
 from miles.backends.torchtitan_utils.args_namespace import TorchtitanArgsNamespace
+from miles.backends.torchtitan_utils.checkpoint_paths import latest_torchtitan_step_dir
 from miles.backends.training_utils.checkpoint.tracker import read_checkpoint_tracker_iteration
 from miles.backends.training_utils.data.token_space_media_process import RolloutEngineProcessorArgs
+from miles.platforms import current_platform
+from miles.ray.placement_group_layout import get_placement_group_layout, resolve_non_gpu_bundle_size
 from miles.ray.specs.train import external_trainer_controller_addrs
 from miles.rollout.checkpoint_eval import is_checkpoint_eval_fn
 from miles.rollout.reward_shaping import validate_length_penalty_args
 from miles.router.backend import RouterKind
 from miles.router.dynamo.arguments import validate_rollout_args as validate_dynamo_rollout_args
+from miles.utils.args.checkpointer_args import prepare_checkpointer_args
 from miles.utils.args.configs.data import DataConfig
 from miles.utils.args.configs.fault_tolerance import _DEFAULT_FT_API_SERVER_PORT
 from miles.utils.args.configs.router import RouterConfig
@@ -348,7 +352,8 @@ def parse_args_and_get_parser(
         args.world_size = args.actor_num_nodes * args.actor_num_gpus_per_node
 
         if args.hf_checkpoint:
-            args.num_layers = resolve_fsdp_num_layers(load_hf_config(args.hf_checkpoint))
+            hf_config = load_hf_config(args.hf_checkpoint)
+            args.num_layers = resolve_fsdp_num_layers(hf_config)
         else:
             args.num_layers = None
         if args.routed_expert_qat is not None or args.rollout_routed_expert_format is not None:
@@ -368,6 +373,11 @@ def parse_args_and_get_parser(
 
     if backend == "megatron":
         previous_arg_names = set(vars(args))
+        if args.async_save and not args.use_persistent_ckpt_worker:
+            raise ValueError(
+                "--async-save requires --use-persistent-ckpt-worker; without it Megatron falls back to synchronous "
+                "saves with only a rank-0 warning."
+            )
         megatron_validate_args(args)
         validate_lora_args_after_megatron(args)
 
@@ -436,6 +446,10 @@ def parse_args_and_get_parser(
     backend_values = {name: value for name, value in vars(args).items() if name in training_backend_arg_names}
     _validate_argument_ownership(args, parser=parser, training_backend_arg_names=training_backend_arg_names)
     sglang, sglang_scaling = SglangConfig.parse_args(args)
+    if backend in ("fsdp", "torchtitan") and args.legacy_qwen3_precision_alignment:
+        from miles.backends.fsdp_utils.arguments import validate_legacy_qwen3_alignment
+
+        validate_legacy_qwen3_alignment(args, sglang, hf_config if args.hf_checkpoint else None)
     raw_megatron = resolve_megatron_config(args, base_args=backend_values if backend == "megatron" else {})
     _disable_weight_update_check_on_trained_load(args, trainers=raw_megatron.trainers)
     check_output_store_args(args, sglang=sglang, megatron=raw_megatron)
@@ -453,7 +467,19 @@ def parse_args_and_get_parser(
         ),
     }
     values.update(RouterConfig.from_args(args))
-    return AllConfig.model_validate(values), parser
+    config = AllConfig.model_validate(values)
+    _check_non_gpu_whole_host_args(config)
+    return config, parser
+
+
+def _check_non_gpu_whole_host_args(args: AllConfig) -> None:
+    resource_key = current_platform.ray_accelerator_resource
+    if resource_key != "GPU" and args.update_weight_transfer_mode == "disk-delta":
+        num_devices, rollout_offset = get_placement_group_layout(args)
+        if num_devices > 0:
+            resolve_non_gpu_bundle_size(
+                args, num_devices=num_devices, rollout_offset=rollout_offset, resource_key=resource_key
+            )
 
 
 def _disable_weight_update_check_on_trained_load(
@@ -482,8 +508,10 @@ def _disable_weight_update_check_on_trained_load(
 
 def _holds_training_checkpoint(load_dir: str | None, *, ckpt_step: int | None) -> bool:
     # a converted HF checkpoint's tracker reads "release", which read_checkpoint_tracker_iteration ignores
-    return read_checkpoint_tracker_iteration(load_dir) is not None or (
-        ckpt_step is not None and load_dir is not None and Path(load_dir, f"iter_{ckpt_step:07d}").is_dir()
+    return (
+        read_checkpoint_tracker_iteration(load_dir) is not None
+        or (ckpt_step is not None and load_dir is not None and Path(load_dir, f"iter_{ckpt_step:07d}").is_dir())
+        or latest_torchtitan_step_dir(load_dir, dump_subdir="actor") is not None
     )
 
 
@@ -549,6 +577,17 @@ def _resolve_eval_datasets(args) -> list[EvalDatasetConfig]:
         datasets_config = []
 
     eval_datasets = build_eval_dataset_configs(args, datasets_config, defaults)
+    run_rm_path = getattr(  # config-access-exempt: still a path string before custom hooks resolve
+        args.custom_rm_path, "path", args.custom_rm_path
+    )
+    for dataset in eval_datasets:
+        if dataset.custom_rm_path not in (None, run_rm_path) and _compute_config_class(
+            load_function(dataset.custom_rm_path), path=dataset.custom_rm_path
+        ):
+            raise ValueError(
+                f"--eval-config dataset {dataset.name!r}: custom_rm_path {dataset.custom_rm_path} "
+                "declares its own config, which a per-sample reward_spec cannot carry; set it as --custom-rm-path"
+            )
     if eval_datasets:
         args.eval_prompt_data = [item for dataset in eval_datasets for item in (dataset.name, dataset.path)]
     else:
@@ -1489,6 +1528,9 @@ def miles_validate_args(args):
             raise FileNotFoundError(f"--chat-template-path file not found: {args.chat_template_path}")
         args.sglang_chat_template = args.chat_template_path
 
+    if args.no_moe_permute_fusion:
+        assert args.train_backend == "megatron", "--no-moe-permute-fusion applies to --train-backend megatron"
+        assert not args.moe_permute_fusion, "--moe-permute-fusion and --no-moe-permute-fusion contradict each other"
     if args.kl_coef != 0 or args.use_kl_loss:
         if not os.path.exists(args.ref_load):
             raise FileNotFoundError(f"ref_load {args.ref_load} does not exist, please check the path.")
@@ -1548,6 +1590,7 @@ def miles_validate_args(args):
         if args.opd_teacher_urls:
             raise ValueError("--opd-teacher-urls is set but --use-opd is not enabled. Please add --use-opd flag.")
 
+    prepare_checkpointer_args(args)
     # TODO: refactor
     args.requested_load = args.load
 
@@ -1578,14 +1621,15 @@ def miles_validate_args(args):
     if args.keep_recent_checkpoints is not None:
         assert args.save is not None, "'--save' is required when keep_recent_checkpoints is set."
         assert args.keep_recent_checkpoints >= 1 and args.keep_checkpoint_every >= 1
-        # An async save is finalized only at the next save, so the newest complete step must survive this one.
-        assert (
-            not args.async_save or args.keep_recent_checkpoints >= 2
-        ), "--async-save needs --keep-recent-checkpoints >= 2: the newest step is not final until the next save."
         assert args.save_interval is not None and args.keep_checkpoint_every % args.save_interval == 0, (
             f"--keep-checkpoint-every {args.keep_checkpoint_every} must be a multiple of --save-interval "
             f"{args.save_interval}, or decay keeps fewer steps than asked."
         )
+    # decay of the in-place layout; an installed checkpointer handles decay for its own
+    if args.keep_recent_checkpoints is not None and args.custom_checkpointer_path is None:
+        assert (
+            not args.async_save or args.keep_recent_checkpoints >= 2
+        ), "--async-save needs --keep-recent-checkpoints >= 2: the newest step is not final until the next save."
         assert args.train_backend == "megatron", "--keep-recent-checkpoints relies on megatron's iter_N layout."
         assert args.save_retain_interval is None, (
             "--keep-recent-checkpoints cannot be combined with --save-retain-interval, which deletes checkpoints "
@@ -2138,10 +2182,11 @@ def miles_validate_args(args):
         if args.over_sampling_batch_size is None:
             args.over_sampling_batch_size = args.rollout_batch_size
 
-        assert args.over_sampling_batch_size >= args.rollout_batch_size, (
-            f"over_sampling_batch_size {args.over_sampling_batch_size} should be greater than or equal to "
-            f"rollout_batch_size {args.rollout_batch_size}"
-        )
+        # a value below rollout_batch_size only refills in smaller steps: the rollout loops keep submitting
+        # over_sampling_batch_size groups until enough are in flight
+        assert (
+            args.over_sampling_batch_size > 0
+        ), f"over_sampling_batch_size must be positive, got {args.over_sampling_batch_size}"
 
         if args.num_epoch is not None:
             if args.num_rollout is not None:
@@ -2605,6 +2650,9 @@ def hf_validate_args(args, hf_config):
     # MiniMax-M3 names the dense width dense_intermediate_size and the expert width intermediate_size
     if hasattr(hf_config, "dense_intermediate_size"):  # config-access-exempt: model-specific key
         dense_ffn_key, moe_ffn_key = "dense_intermediate_size", "intermediate_size"
+    # Ergo's intermediate_size is the SwiGLU width of its dense flavor; the MoE flavor's dense block has its own
+    elif hf_config.model_type == "ergo":
+        dense_ffn_key, moe_ffn_key = "first_dense_intermediate_size", "moe_intermediate_size"
     else:
         dense_ffn_key, moe_ffn_key = "intermediate_size", "moe_intermediate_size"
     for hf_config_name, megatron_config_name, compare_fn in [

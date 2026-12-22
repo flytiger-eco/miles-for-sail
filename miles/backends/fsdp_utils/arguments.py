@@ -46,6 +46,7 @@ class FSDPArgs:
     # Precision
     bf16: bool = True
     fp16: bool = False
+    legacy_qwen3_precision_alignment: bool = False  # Match deterministic SGLang FA3 sampling on dense BF16 Qwen3.
     # Activation recompute: --recompute-granularity full is Megatron's spelling of the same switch
     gradient_checkpointing: bool = False
     recompute_granularity: str | None = None
@@ -168,6 +169,47 @@ def load_args_from_parser(parser: argparse.ArgumentParser):
 
 def load_fsdp_args(extra_args_provider=None):
     return load_args_from_parser(build_fsdp_parser(extra_args_provider))
+
+
+def validate_legacy_qwen3_alignment(args, sglang, hf_config) -> None:
+    if args.train_backend != "fsdp":
+        raise ValueError("--legacy-qwen3-precision-alignment requires the FSDP backend")
+    from miles.backends.sglang_utils.sglang_api_client import WorkerType
+
+    actor = sglang.actor_value
+    if any(
+        group.tp_size != 1
+        for model in sglang.models
+        if model.update_weights
+        for group in model.server_groups
+        if group.worker_type != WorkerType.PLACEHOLDER
+    ):
+        raise ValueError("Legacy alignment requires rollout actor TP=1")
+    if actor("kv_cache_dtype") not in ("auto", "bf16", "bfloat16"):
+        raise ValueError("Legacy alignment requires a BF16 actor KV cache")
+    dtype = actor("dtype")
+    if dtype == "auto":
+        dtype = str(hf_config.dtype).removeprefix("torch.") if hf_config is not None else None
+    if dtype not in ("bf16", "bfloat16") or actor("enable_fp32_lm_head"):
+        raise ValueError("Legacy alignment requires a BF16 rollout actor without an FP32 LM head")
+    if args.rollout_temperature != 1.0:
+        raise ValueError("Legacy alignment requires --rollout-temperature 1")
+    if (
+        not args.true_on_policy_mode
+        or not args.deterministic_mode
+        or not args.bf16
+        or args.fp16
+        or args.attn_implementation != "flash_attention_3"
+        or actor("attention_backend") != "fa3"
+        or actor("rl_on_policy_target") != "fsdp"
+        or actor("true_on_policy_contract") is not None
+        or not actor("enable_deterministic_inference")
+        or args.log_probs_backend != "torch"
+    ):
+        raise ValueError(
+            "--legacy-qwen3-precision-alignment requires deterministic BF16 true-on-policy with HF flash_attention_3, "
+            "torch log-probs and deterministic SGLang fa3 targeting fsdp without a contract"
+        )
 
 
 def validate_kernel_backend_args(args) -> None:

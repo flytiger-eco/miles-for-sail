@@ -261,6 +261,10 @@ def get_log_probs_and_entropy(
     return res
 
 
+def _legacy_fp32_scoring(args) -> bool:
+    return args.true_on_policy_mode and args.train_backend == "fsdp" and args.backend.legacy_qwen3_precision_alignment
+
+
 def get_rollout_topk_mismatch(
     logits: torch.Tensor, *, args: Namespace, batch: RolloutBatch
 ) -> dict[str, list[torch.Tensor]]:
@@ -305,7 +309,7 @@ def get_rollout_topk_mismatch(
         for start in range(0, max(len(indices), 1), rows):
             part = slice(start, start + rows)
             abs_diff, set_mismatch = _rollout_topk_mismatch_rows(
-                chunk[part],
+                chunk[part].float() if _legacy_fp32_scoring(args) else chunk[part],
                 ids[part],
                 rollout[part],
                 tp_group=parallel_state.tp.group,
@@ -364,6 +368,7 @@ def _torch_log_probs_and_entropy(
 ) -> dict[str, list[torch.Tensor]]:
     """Each sample's response chunk through ``calculate_log_probs_and_entropy``."""
     parallel_state = get_parallel_state()
+    legacy_fp32_scoring = _legacy_fp32_scoring(args)
     log_probs_list = []
     entropy_list = []
     response_chunks = _iter_response_chunks(
@@ -407,11 +412,15 @@ def _torch_log_probs_and_entropy(
                 entropy_requires_grad=entropy_requires_grad,
                 chunk_size=args.log_probs_chunk_size,
                 true_on_policy=args.true_on_policy_mode,
+                fp32_normalization=legacy_fp32_scoring,
                 vocab_size=args.backend.vocab_size if args.train_backend == "megatron" else None,
                 sampling_mask=sampling_mask,
                 temperature=1.0 if args.true_on_policy_mode else args.rollout_temperature,
                 debug_unified_grad_fused_logprob=args.debug_unified_grad_fused_logprob,
             )
+            if legacy_fp32_scoring:
+                # The sampler normalizes in FP32 and Miles stores the selected scores in BF16.
+                log_prob = log_prob.to(logits_chunk.dtype)
 
         log_probs_list.append(log_prob.squeeze(-1))
         if with_entropy:

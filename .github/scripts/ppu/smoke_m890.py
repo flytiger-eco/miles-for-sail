@@ -37,12 +37,19 @@ def check_device() -> None:
 
 
 class SmokeResult:
-    # pytest exits successfully even if the only selected test was skipped.
-    passed = False
+    def __init__(self):
+        self._reports: list[pytest.TestReport] = []
 
     def pytest_runtest_logreport(self, report):
-        if report.when == "call" and report.nodeid == TEST:
-            self.passed = report.passed and not hasattr(report, "wasxfail")
+        if report.nodeid == TEST:
+            self._reports.append(report)
+
+    @property
+    def passed(self) -> bool:
+        # A teardown skip or xfail can leave pytest's exit code at zero even after a passing call.
+        return any(report.when == "call" for report in self._reports) and all(
+            report.passed and not hasattr(report, "wasxfail") for report in self._reports
+        )
 
 
 if __name__ == "__main__":

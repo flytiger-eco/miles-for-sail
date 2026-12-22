@@ -10,6 +10,7 @@ from miles.backends.fsdp_utils import checkpoint
 from miles.backends.fsdp_utils.adaptations import routing_replay
 from miles.backends.fsdp_utils.config import FsdpArgsNamespace
 from miles.backends.megatron_utils.checkpoint_request import MegatronCkptLoadConfig
+from miles.backends.training_utils.checkpoint.pending_save import PendingSave
 from miles.backends.training_utils.metrics import train_token_reporter
 from miles.backends.training_utils.parallel import get_parallel_state, set_parallel_state
 from miles.backends.training_utils.torch_native.actor import TorchNativeTrainRayActor
@@ -146,6 +147,11 @@ class FSDPTrainRayActor(TorchNativeTrainRayActor):
 
         self.global_step = 0
         self.micro_step = 0
+        self._async_save_groups = (
+            {dirname: dist.new_group(backend="gloo") for dirname in checkpoint.DCP_DIRNAMES}
+            if args.backend.async_save
+            else None
+        )
 
         checkpoint_payload = checkpoint.load(self)
 
@@ -212,7 +218,13 @@ class FSDPTrainRayActor(TorchNativeTrainRayActor):
                 f"[Rank {dist.get_rank()}] Applied triton attention patch to {n} layer(s) of {checkpoint_path}"
             )
 
-        self.arch_adapter.patch_model(model, self.args)
+        if self.args.backend.legacy_qwen3_precision_alignment:
+            # Load the optional SGLang kernels only when legacy alignment is enabled.
+            from miles.backends.fsdp_utils.models.qwen3_legacy import apply_legacy_qwen3_precision_alignment
+
+            apply_legacy_qwen3_precision_alignment(model)
+        else:
+            self.arch_adapter.patch_model(model, self.args)
         self.hub_kernels.bind(model)
         if keep_fp32_master:
             model = apply_fp32_master(model, self.precision_policy.sync_dtype_resolver)
@@ -306,8 +318,8 @@ class FSDPTrainRayActor(TorchNativeTrainRayActor):
 
         return model
 
-    def _save_checkpoint(self, rollout_id: int) -> None:
-        checkpoint.save(self, rollout_id)
+    def _save_checkpoint(self, rollout_id: int, *, save_root: str) -> PendingSave | None:
+        return checkpoint.save(self, rollout_id, save_root=save_root, async_save_groups=self._async_save_groups)
 
     @contextmanager
     def _ref_context(self):
@@ -483,7 +495,14 @@ def apply_fsdp2(model, mesh=None, cpu_offload=False, *, args, param_dtype=None, 
 
     # fully_shard each layer first, then the root model
     for module in modules:
-        fully_shard(module, **fsdp_kwargs)
+        if args.backend.legacy_qwen3_precision_alignment and not isinstance(module, torch.nn.Embedding):
+            # RoPE cos/sin are shared FP32 inputs to these BF16 decoder layers.
+            policy = MixedPrecisionPolicy(
+                param_dtype=param_dtype, reduce_dtype=reduce_dtype, cast_forward_inputs=False
+            )
+            fully_shard(module, **{**fsdp_kwargs, "mp_policy": policy})
+        else:
+            fully_shard(module, **fsdp_kwargs)
     fully_shard(model, **fsdp_kwargs)
 
     return model
