@@ -104,6 +104,8 @@ TPU does not use this priority; see [TPU](/developer/ci/platforms/tpu#environmen
 
 Same-repository PR builds publish `pr-<number>-sail` to `ghcr.io/<owner>/<repo>` (lowercase). Each successful rebuild updates that PR's tag. Fork PRs and PR runs triggered by Dependabot only build the image. A qualifying push to `main` publishes `dev-sail` and `dev-sail-<YYYYMMDDHHMM>`.
 
+When a same-repository PR into `main` closes, `inspect-sail-tag` checks whether its GHCR tag is absent, alone or shares a digest with other tags. The job has read-only package access and retains the version.
+
 During the [CI rollout](https://github.com/flytiger-eco/miles-for-sail/issues/72), the [shared baseline](https://github.com/flytiger-eco/miles-for-sail/blob/main/.github/actions/resolve-dependency-refs/sail-ci.json) supplies default CPU dependency commits and the required PPU image digest. Explicit CPU refs and release locks keep precedence. Fast tests, single-file PPU runs, smoke and training require that digest to be available before device allocation. Builds still publish candidate images independently. A passing baseline test only verifies the pinned image.
 
 Remove the baseline file after all CI changes have merged to resume tracking the dependency branches and selecting images as follows.

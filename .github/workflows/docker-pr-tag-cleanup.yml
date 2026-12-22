@@ -48,3 +48,34 @@ jobs:
               "https://hub.docker.com/v2/repositories/${GITHUB_REPOSITORY}/tags/${tag}/" \
               || true
           done
+
+  inspect-sail-tag:
+    if: >-
+      github.repository == 'flytiger-eco/miles-for-sail' &&
+      github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: read
+    steps:
+      - name: Check whether the PR image shares a GHCR version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # GHCR deletes whole versions. Report only, even for a single tag.
+          tag="pr-${PR_NUMBER}-sail"
+          endpoint="/orgs/${GITHUB_REPOSITORY%/*}/packages/container/${GITHUB_REPOSITORY#*/}/versions"
+          result=$(gh api --paginate "$endpoint?per_page=100" |
+            jq -sr --arg tag "$tag" '
+              [.[][] | select((.metadata.container.tags // []) | index($tag))] |
+              if length == 0 then "absent"
+              elif length != 1 then error("ambiguous PR image")
+              else .[0] | (.metadata.container.tags | length) as $n |
+                if $n == 1 then "sole tag on \(.name)"
+                else "shares \(.name) with \($n - 1) other tag(s)"
+                end
+              end')
+          printf 'GHCR `%s` — %s. No versions deleted.\n' "$tag" "$result" >> "$GITHUB_STEP_SUMMARY"
