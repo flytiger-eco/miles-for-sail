@@ -1,0 +1,303 @@
+"""Guard the mapping from PR Test policy to fast PPU jobs."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.ci import ppu_fast
+from tests.ci.ci_register import CIRegistry, HWBackend, register_cpu_ci
+
+register_cpu_ci(est_time=1, suite="stage-a-cpu", labels=[])
+
+
+def _test(path, labels, *, devices=1, **kwargs):
+    return CIRegistry(
+        backend=HWBackend.CUDA,
+        filename=path,
+        est_time=10,
+        suite="stage-b-2-gpu-h200",
+        hardware=["hopper", "blackwell"],
+        labels=labels,
+        num_gpus=devices,
+        **kwargs,
+    )
+
+
+def test_same_pr_policy_selects_fast_files_once_and_preserves_device_count():
+    fast = _test("tests/fast-gpu/test_one.py", ["precision", "fsdp"])
+    pair = _test("tests/fast-gpu/test_two.py", ["fsdp"], devices=2)
+    nightly = _test("tests/fast-gpu/test_night.py", ["precision"], nightly=True)
+    registrations = [
+        fast,
+        pair,
+        nightly,
+        _test("tests/fast-gpu/test_disabled.py", ["precision"], disabled="not supported"),
+        _test("tests/e2e/test_other.py", ["precision"]),
+    ]
+    select = ppu_fast.select_files
+    assert select(registrations, "regular", [], []) == {}
+    assert select(registrations, "regular", ["run-ci-precision"], []) == {1: [fast]}
+    assert select(registrations, "regular", ["run-ci-precision"], [fast.suite]) == {}
+    for labels in (["run-ci-fsdp", "run-ci-precision"], ["run-ci-image"], ["run-ci-all"]):
+        assert select(registrations, "regular", labels, []) == {1: [fast], 2: [pair]}
+    assert select(registrations, "nightly", ["nightly"], []) == {1: [fast, nightly], 2: [pair]}
+
+
+def test_ppu_planner_reports_skipped_files_without_reserving_devices(tmp_path, monkeypatch, capsys):
+    titan = _test("tests/fast-gpu/test_torchtitan_host_adamw.py", ["torchtitan"])
+    nvfp4 = _test("tests/fast-gpu/test_nvfp4_quantizer.py", ["precision"], devices=2)
+    shared = _test("tests/fast-gpu/test_torch_native_offload.py", ["torchtitan", "fsdp"], devices=2)
+    known_issues = [
+        _test("tests/fast-gpu/test_kimi_k31_dsa_cp.py", ["precision"], devices=2),
+        _test("tests/fast-gpu/test_qwen3_8_next_ops.py", ["miles-plugin"]),
+        _test("tests/fast-gpu/test_lora_native_gdn.py", ["lora"], devices=2),
+    ]
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("CI_CADENCE", "regular")
+    monkeypatch.setenv("CI_LABELS", "run-ci-all")
+    monkeypatch.delenv("CI_SKIPPED", raising=False)
+    monkeypatch.setattr(sys, "argv", ["ppu_fast"])
+    monkeypatch.setattr(ppu_fast, "discover_ci_files", lambda: [])
+    monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: [titan, nvfp4, shared, *known_issues])
+
+    ppu_fast.main()
+    lines = capsys.readouterr().out.splitlines()
+    skips = [json.loads(line.removeprefix("PPU_RESULT ")) for line in lines if line.startswith("PPU_RESULT ")]
+    reasons = {row["file"]: row["reason"] for row in skips}
+    assert set(reasons) == {test.filename for test in [titan, nvfp4, *known_issues]}
+    assert all(row["status"] == "skipped" and row["reason"] for row in skips)
+    assert all("#81" in reasons[test.filename] for test in known_issues)
+    assert [line for line in lines if line.startswith("tests/")] == [shared.filename]
+    assert output.read_text().strip() == "devices=[2]"
+
+
+@pytest.mark.parametrize(
+    "xml,code,status",
+    [
+        ("<testcase/>", 0, "passed"),
+        ("<testcase><skipped/></testcase>", 0, "skipped"),
+        ("<testcase/><testcase><skipped/></testcase>", 0, "passed"),
+        ("<testcase><failure/></testcase>", 1, "failed"),
+        ("<testcase/>", 124, "failed"),
+        ("", 0, "failed"),
+        ("<testcase>", 1, "failed"),
+    ],
+)
+def test_file_result_requires_a_real_pass(tmp_path, monkeypatch, capsys, xml, code, status):
+    path = tmp_path / "test_example.py"
+    path.write_text("def test_works(): pass")
+    report = tmp_path / "report.xml"
+    report.write_text(f"<testsuite>{xml}</testsuite>")
+
+    def run(cmd, *, cwd):
+        assert cwd is None
+        assert cmd[4:6] == ["-m", "pytest"] and cmd[-1] == str(path)
+        return ppu_fast.subprocess.CompletedProcess(cmd, code)
+
+    monkeypatch.setattr(ppu_fast.subprocess, "run", run)
+    assert ppu_fast.run_file(_test(str(path), ["precision"]), report) == (status == "passed")
+    assert json.loads(capsys.readouterr().out.split("PPU_RESULT ")[1])["status"] == status
+
+
+def test_torchrun_bootstrap_executes_as_a_script(tmp_path, monkeypatch):
+    path = tmp_path / "test_dist.py"
+    path.write_text("if __name__ == '__main__':\n    os.execvp('torchrun', ['torchrun', __file__])")
+
+    def run(cmd, *, cwd):
+        assert cwd is None
+        assert cmd[3:] == [sys.executable, str(path)]
+        return ppu_fast.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(ppu_fast.subprocess, "run", run)
+    assert ppu_fast.run_file(_test(str(path), ["precision"]), tmp_path / "unused.xml")
+
+
+@pytest.mark.parametrize(
+    "filename,code",
+    [
+        ("test_dsv41_thd_packing.py", 124),
+        ("test_fsdp_gated_deltanet_packing.py", 0),
+        ("test_lora_native_gdn.py", 0),
+    ],
+)
+def test_split_k_is_scoped_to_packing_subprocesses(tmp_path, monkeypatch, filename, code):
+    path = Path("tests/fast-gpu") / filename
+    source = path.read_text()
+    monkeypatch.chdir(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text(source)
+    config = Path("acompute.cfg")
+    config.write_text("original\n")
+    report = Path("report.xml")
+    isolated = []
+
+    def run(cmd, *, cwd):
+        if filename == "test_lora_native_gdn.py":
+            assert cwd is None and cmd[-1] == str(path)
+        else:
+            isolated.append(Path(cwd))
+            assert (Path(cwd) / "acompute.cfg").read_text() == "IGEMM_SPLITK_SLICE=1\n"
+            assert cmd[-1] == str(path.resolve())
+        if "-m" in cmd:
+            assert f"--junitxml={report.resolve()}" in cmd
+            report.write_text("<testsuite><testcase/></testsuite>")
+        return subprocess.CompletedProcess(cmd, code)
+
+    monkeypatch.setattr(ppu_fast.subprocess, "run", run)
+    assert ppu_fast.run_file(_test(str(path), []), report) == (code == 0)
+    assert config.read_text() == "original\n"
+    assert all(not directory.exists() for directory in isolated)
+
+
+@pytest.mark.parametrize(
+    "workflow,job,step_id",
+    [
+        ("_run-ppu-fast.yml", "plan", "image"),
+        ("ppu-m890-smoke.yml", "image", "resolve"),
+        ("ppu-training.yml", "image", "resolve"),
+        ("run-ci-file.yml", "resolve-file-run", "ppu-image"),
+    ],
+)
+def test_ppu_baseline_precedes_all_tags(tmp_path, workflow, job, step_id):
+    root = Path(__file__).resolve().parents[3]
+    steps = yaml.safe_load((root / ".github/workflows" / workflow).read_text())["jobs"][job]["steps"]
+    step = next(s for s in steps if s.get("id") == step_id)
+    directory = Path(".github/actions/resolve-dependency-refs")
+    (tmp_path / directory).mkdir(parents=True)
+    script = directory / "resolve-ppu-image.sh"
+    (tmp_path / script).write_bytes((root / script).read_bytes())
+    digest = "sha256:" + "a" * 64
+    (tmp_path / directory / "sail-ci.json").write_text(json.dumps({"ppu_digest": digest}))
+    repo = "flytiger-eco/miles-for-sail"
+    output = tmp_path / "output"
+    stub = """
+    docker() {
+        [[ "$*" == "buildx imagetools inspect $EXPECTED --raw" ]] || exit 2
+        return "$INSPECT_STATUS"
+    }
+    export -f docker
+    """
+    for status in (1, 0):
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", stub + step["run"]],
+            cwd=tmp_path,
+            timeout=5,
+            env={
+                **os.environ,
+                "GITHUB_REPOSITORY": repo,
+                "GITHUB_OUTPUT": str(output),
+                "TAG": "pr-42-sail",
+                "IMAGE": f"ghcr.io/{repo}:dev-sail",
+                "PR_NUMBER": "42",
+                "EXPECTED": f"ghcr.io/{repo}@{digest}",
+                "INSPECT_STATUS": str(status),
+            },
+        )
+        assert result.returncode == status
+        if status:
+            assert not output.exists()
+    assert output.read_text().strip() == f"ref=ghcr.io/{repo}@{digest}"
+
+
+def test_cpu_baseline_is_downstream_only_and_respects_overrides(tmp_path):
+    path = Path(__file__).resolve().parents[3] / ".github/actions/resolve-dependency-refs/action.yml"
+    resolver = yaml.safe_load(path.read_text())["runs"]["steps"][0]["run"]
+    baseline = {"sglang_commit": "a" * 40, "megatron_commit": "b" * 40}
+    (tmp_path / "sail-ci.json").write_text(json.dumps(baseline))
+    output = tmp_path / "output"
+
+    def resolve(repo="flytiger-eco/miles-for-sail", megatron=""):
+        output.write_text("")
+        subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", resolver],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "GITHUB_REPOSITORY": repo,
+                "GITHUB_ACTION_PATH": str(tmp_path),
+                "GITHUB_OUTPUT": str(output),
+                "INPUT_MEGATRON_PR": megatron,
+                "INPUT_SGLANG_PR": "",
+                "PR_BODY": "",
+            },
+            check=True,
+        )
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+    assert resolve() == {"ci_sglang_pr": "a" * 40, "ci_megatron_pr": "b" * 40}
+    assert resolve(megatron="#123") == {"ci_sglang_pr": "a" * 40, "ci_megatron_pr": "refs/pull/123/head"}
+    assert resolve("radixark/miles") == {"ci_sglang_pr": "sglang-miles", "ci_megatron_pr": "miles-main"}
+    (tmp_path / "release-lock.json").write_text(
+        json.dumps({"sglang_commit": "release-s", "megatron_commit": "release-m"})
+    )
+    assert resolve() == {"ci_sglang_pr": "release-s", "ci_megatron_pr": "release-m"}
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_pins_matching_sail_image(tmp_path, changed):
+    root = Path(__file__).resolve().parents[3]
+    plan = yaml.safe_load((root / ".github/workflows/_run-ppu-fast.yml").read_text())["jobs"]["plan"]
+    step = next(step for step in plan["steps"] if step.get("id") == "image")
+    output = tmp_path / "output"
+    # The first PR digest has stale inputs. Only a later publication can satisfy the planner.
+    tag = "pr-42-sail" if changed else "dev-sail"
+    stub = """
+    python3() {
+        case "$*" in
+            *" --rev HEAD^1") echo "$BASE_HASH" ;;
+            *" --rev HEAD") echo current ;;
+            *) command python3 "$@" ;;
+        esac
+    }
+    sleep() { touch "$GITHUB_OUTPUT.retried"; }
+    docker() {
+        if [[ "$5" == --raw ]]; then
+            [[ "$4" == "ghcr.io/example/miles:$EXPECTED_TAG" ]] || exit 1
+            if [[ "$BASE_HASH" == current || -e "$GITHUB_OUTPUT.retried" ]]; then printf fresh; else printf old; fi
+        else
+            [[ "$4" == ghcr.io/example/miles@sha256:* ]] || exit 1
+            hash=stale
+            if [[ -e "$GITHUB_OUTPUT.retried" ]]; then hash=current; fi
+            printf '{"config":{"Labels":{"miles.image-inputs":"%s"}}}' "$hash"
+        fi
+    }
+    export -f docker python3 sleep
+    """
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", stub + step["run"]],
+        check=True,
+        timeout=10,
+        cwd=root,
+        env={
+            **os.environ,
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_REPOSITORY": "example/miles",
+            "PR_NUMBER": "42",
+            "BASE_HASH": "base" if changed else "current",
+            "EXPECTED_TAG": tag,
+        },
+    )
+    assert output.read_text().strip() == "ref=ghcr.io/example/miles@sha256:" + hashlib.sha256(b"fresh").hexdigest()
+    assert (tmp_path / "output.retried").exists() == changed
+
+
+def test_ppu_only_runs_for_same_repository_prs_after_the_cpu_gate():
+    workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
+    caller = yaml.safe_load((workflows / "pr-test.yml").read_text())["jobs"]["ppu-fast"]
+    assert "github.event_name == 'pull_request'" in caller["if"]
+    assert "github.event.pull_request.head.repo.full_name == github.repository" in caller["if"]
+    assert "needs.stage-a-cpu.result == 'success'" in caller["if"]
+    assert "needs.resolve-ci-policy.outputs.bypass_fastfail" in caller["if"]
+    for key in ("raw_labels", "cadence", "skipped_stages"):
+        assert f"needs.resolve-ci-policy.outputs.{key}" in caller["with"][key]
+    jobs = yaml.safe_load((workflows / "_run-ppu-fast.yml").read_text())["jobs"]
+    assert "github.repository == 'flytiger-eco/miles-for-sail'" in jobs["plan"]["if"]
+    assert jobs["run"]["strategy"]["fail-fast"] is False
+    assert jobs["run"]["steps"][-1]["with"]["nproc_per_node"] == "${{ matrix.devices }}"

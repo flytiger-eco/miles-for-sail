@@ -4,7 +4,7 @@
 #       python docker/build.py --variant sail --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
 #
 # Built on the upstream sglang-miles checkout with SAIL patches for dual GEMM
-# and activation math, on the SAIL base image and its matching platform packages.
+# and JIT compatibility, on the SAIL base image and its matching platform packages.
 # This torch 2.13 image supports Megatron training. TorchTitan requires torch >=2.14.
 
 ARG SAIL_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.1-2.13.0-ubuntu24.04-cuda13.0-py312-20261103
@@ -47,7 +47,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends rsync && \
 # radix_transfer_plugins ships with it. This commit already carries the initial
 # in-tree SAIL platform (upstream PR #43826: platforms/sail.py, is_sail,
 # sailify). Pins before SGLang #48942 lack the shared activation header.
-# Skip the backport if both changes from SGLang #47588 are already present.
+# SGLang #47588 fixes both activation math and HGCC flags. It moves the
+# inline flag filter into sail_flags.py. Only patch the older inline version.
+# DeepSeek V4.1 includes its FP4 helpers even when compiling the BF16 RoPE kernel.
 RUN set -eu; \
     git init /sgl-workspace/sglang; \
     cd /sgl-workspace/sglang; \
@@ -60,7 +62,18 @@ RUN set -eu; \
       test "$(git rev-parse HEAD)" = "${SGLANG_COMMIT}"; \
     fi; \
     git apply /tmp/sglang-patches/sglang_dual_gemm_sail_guard.patch; \
-    if [ -f python/sglang/kernels/jit/include/sgl_kernel/activation.cuh ]; then \
+    jit=python/sglang/kernels/jit/utils/compile; \
+    if [ -f "$jit/loader.py" ] && [ ! -f "$jit/sail_flags.py" ]; then \
+      git apply /tmp/sglang-patches/sglang_hgcc_sail_flags.patch; \
+    fi; \
+    headers=python/sglang/kernels/jit/include/sgl_kernel; \
+    if [ -f "$headers/deepseek_v4/fp4_utils.cuh" ]; then \
+      patch=/tmp/sglang-patches/sglang_fp4_sail.patch; \
+      if ! git apply --reverse --check "$patch" 2>/dev/null; then \
+        git apply "$patch"; \
+      fi; \
+    fi; \
+    if [ -f "$headers/activation.cuh" ]; then \
       patch=/tmp/sglang-patches/sglang_activation_sail_math.patch; \
       if git apply --reverse --check "$patch" 2>/dev/null; then \
         echo "SGLang already has the SAIL activation math fix"; \
@@ -290,6 +303,10 @@ RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
 # Rebuild the index artifact on each uncached layer to avoid pip rejecting its cached wheel.
 RUN python3 -m pip install --no-cache-dir --no-build-isolation --index-url "$SAIL_PIP_INDEX" \
     --constraint /tmp/sail-runtime-constraints.txt 'mooncake==0.3.12.post1+v0.1.0.ppu2.2.0'
+
+# Match docker/Dockerfile. TileKernels 1.0.0 imports the old TileLang target module.
+RUN tile_dir=$(python3 -c 'import importlib.util; print(importlib.util.find_spec("tile_kernels").submodule_search_locations[0])') && \
+    patch --fuzz=0 -p1 -d "$tile_dir" < /root/miles/docker/patch/tile_kernels_target.patch
 
 # Apply the KDA fix shipped in the source tree.
 RUN fla_dir=$(python3 -c 'import importlib.util; print(importlib.util.find_spec("fla").submodule_search_locations[0])') && \

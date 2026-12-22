@@ -104,6 +104,12 @@ TPU does not use this priority; see [TPU](/developer/ci/platforms/tpu#environmen
 
 Same-repository PR builds publish `pr-<number>-sail` to `ghcr.io/<owner>/<repo>` (lowercase). Each successful rebuild updates that PR's tag. Fork PRs and PR runs triggered by Dependabot only build the image. A qualifying push to `main` publishes `dev-sail` and `dev-sail-<YYYYMMDDHHMM>`.
 
+During the [CI rollout](https://github.com/flytiger-eco/miles-for-sail/issues/72), the [shared baseline](https://github.com/flytiger-eco/miles-for-sail/blob/main/.github/actions/resolve-dependency-refs/sail-ci.json) supplies default CPU dependency commits and the required PPU image digest. Explicit CPU refs and release locks keep precedence. Fast tests, single-file PPU runs, smoke and training require that digest to be available before device allocation. Builds still publish candidate images independently. A passing baseline test only verifies the pinned image.
+
+Remove the baseline file after all CI changes have merged to resume tracking the dependency branches and selecting images as follows.
+
+The label-selected fast PPU tests use `dev-sail` when the SAIL input hash matches the base. When it changes, the planner waits for `pr-<number>-sail` with the matching `miles.image-inputs` label and pins that digest before allocating devices.
+
 For eligible same-repository PRs, `ppu-docker-build.yml` calls `ppu-training.yml` when the training workflow, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-PPU training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-sail` digest.
 
 The job copies cached inputs from the NAS into a temporary directory, downloads missing files from pinned snapshots and caches them without replacing existing files. It runs `tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py` directly with the Hugging Face Hub offline.
@@ -139,9 +145,9 @@ So a rerun, or a push that touches only source files, reuses the image the PR al
 | CUDA | `docker/Dockerfile`, `docker/Dockerfile.rubin`, their `.dockerignore` files, `docker/verify_transformer_engine.py`, `docker/patch/*` | `cu13`, `cu13-x86`, `cu13-aarch64`, `rubin` |
 | ROCm | `docker/Dockerfile.rocm`, its `.dockerignore` file, `docker/amd_patch/*`, `docker/amd/*` | `rocm724-mi35x`, `rocm10-mi35x`, `rocm10-mi30x`, `rocm10-mi35x-pr` |
 | TPU | `docker/Dockerfile.tpu`, its `.dockerignore` file, `docker/tpu_patch/*` | `tpu` |
-| SAIL | `docker/Dockerfile.sail`, `docker/Dockerfile.sail.dockerignore`, `docker/sail_patch/*`, `docker/patch/fla_kda_hoist_next_power_of_2.patch`, `miles/kernels/quant/int4_fake/*`, `examples/experimental/verifiers/requirements.txt` | `sail` |
+| SAIL | `docker/Dockerfile.sail`, `docker/Dockerfile.sail.dockerignore`, `docker/sail_patch/*`, `docker/patch/fla_kda_hoist_next_power_of_2.patch`, `docker/patch/tile_kernels_target.patch`, `miles/kernels/quant/int4_fake/*`, `examples/experimental/verifiers/requirements.txt` | `sail` |
 
-Paths and contents both enter the hash, so additions, deletions, renames, and content edits count. The `fnmatch` patterns above match nested paths too. Hardware-specific changes affect only their group; common files affect all groups. `docker/build.py` is hashed as a whole file, including every variant's pins. CUDA and Rubin share the CUDA group. Ordinary training code, test files, and docs are excluded, except the in-tree sources the SAIL image builds from (the INT4 kernel, the verifiers requirements, and the KDA patch); upstream repository and wheel changes remain separate polling inputs for rolling builds.
+Paths and contents both enter the hash, so additions, deletions, renames, and content edits count. The `fnmatch` patterns above match nested paths too. Hardware-specific changes affect only their group; common files affect all groups. `docker/build.py` is hashed as a whole file, including every variant's pins. CUDA and Rubin share the CUDA group. Ordinary training code, test files, and docs are excluded, except the in-tree sources the SAIL image builds from (the INT4 kernel, the verifiers requirements, and the KDA and TileKernels patches); upstream repository and wheel changes remain separate polling inputs for rolling builds.
 
 To inspect a variant's hash, run `python docker/image_inputs.py --variant rocm10-mi35x-pr --rev HEAD`; compare with `--rev HEAD^1` for a PR merge's actual base. `--variant` defaults to `cu13`. A hardware's hash changing does not enable its test jobs or add it to a workflow's supported build variants.
 

@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 import torch
+from transformers import GPT2Config
 
 from miles.backends.megatron_utils import checkpoint
 from miles.backends.megatron_utils.checkpoint_request import MegatronCkptLoadConfig
@@ -88,7 +89,7 @@ class TestSharedStandaloneConfiguration:
     @pytest.mark.parametrize("role", ["actor", "critic"])
     @pytest.mark.parametrize("offload", [False, True])
     def test_real_shared_parser_builds_the_requested_typed_trainer(
-        self, monkeypatch: pytest.MonkeyPatch, role: str, offload: bool
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, role: str, offload: bool
     ) -> None:
         """Standalone parsing accepts the requested role only with supported training options."""
         monkeypatch.setenv("WORLD_SIZE", "1")
@@ -96,10 +97,15 @@ class TestSharedStandaloneConfiguration:
         monkeypatch.setenv("RANK", "0")
         monkeypatch.setenv("LOCAL_RANK", "0")
         monkeypatch.setenv("MILES_SCRIPT_ENV_REPORT", "")
+        # The shared parser validates the HF config against the model flags before loading any weights.
+        GPT2Config(n_layer=2, n_embd=128, n_head=2).save_pretrained(tmp_path)
         argv = [
             "worker",
             "--script-hf-checkpoint",
-            "/model",
+            str(tmp_path),
+            # Without --ref-load only bridge mode initializes from the HF checkpoint.
+            "--megatron-to-hf-mode",
+            "bridge",
             "--script-token-ids-file",
             "/tokens",
             "--script-role",
@@ -131,6 +137,10 @@ class TestSharedStandaloneConfiguration:
         assert inputs.trainer.backend.micro_batch_size == 1
         assert not inputs.trainer.offload_train
         assert inputs.script.role == role
-        assert inputs.ckpt_load_config.load == "/model"
+        assert inputs.ckpt_load_config.load == str(tmp_path)
         assert not inputs.ckpt_load_config.resume_from_ckpt
         assert sys.argv is argv
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-v"]))

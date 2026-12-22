@@ -67,13 +67,15 @@ Each generation keeps its own performance baseline, keyed on the stage that exec
 
 ## Manage CI from PR comments
 
+On same-repository PRs in `flytiger-eco/miles-for-sail`, `PR Test` applies the same domain, scope and cadence rules to enabled CUDA registrations under `tests/fast-gpu/`. For example, `run-ci-precision` selects precision files and `run-ci-all` selects all regular fast files. The PPU jobs use the PR merge checkout and a [single pinned image](/developer/ci/02-docker-build#zhenwu-m890-image-ci). The planner reports TorchTitan and Blackwell-only files as skipped before allocating PPUs. Each remaining file runs once with its registered device count. The P2P test still runs BF16 and both block FP8 cases. A file that fails or unexpectedly skips every test fails its shard. An unlabeled PR requests no PPU through this workflow. The separate path-triggered smoke and training checks still apply.
+
 In `flytiger-eco/miles-for-sail`, use `/rerun-test <test-file>` for registered CPU tests. To run a single-device `tests/fast-gpu/` file on the PPU cluster, post the following comment on an open PR from the same repository.
 
 ```text
 /rerun-test tests/fast-gpu/test_quantizer_ci.py --hw ppu
 ```
 
-PPU runs require write or admin permission. The workflow checks the current PR head, reads the device count from the enabled GPU registration and runs the full file with pytest. It fails if all cases skip. The image defaults to `dev-sail`. A `ci-image-tag` pin can select `dev-sail-YYYYMMDDHHMM`. Dependency overrides, cluster backend overrides, multi-device files and E2E tests are unsupported for PPU reruns.
+PPU runs require write or admin permission. The workflow checks the current PR head, reads the device count from the enabled GPU registration and runs the full file with pytest. It fails if all cases skip. The [shared CI baseline](/developer/ci/02-docker-build#zhenwu-m890-image-ci) takes precedence over image tags. Without it, the image defaults to `dev-sail` and `ci-image-tag` can select `dev-sail-YYYYMMDDHHMM`. Dependency overrides, cluster backend overrides, multi-device files and E2E tests are unsupported for PPU reruns.
 
 The gateway rejects `--hw rocm`, label commands, `/clear-labels` and `/rerun-failed-ci` before dispatch. The full command set below applies to `radixark/miles`.
 
