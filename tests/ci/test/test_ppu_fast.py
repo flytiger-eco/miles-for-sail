@@ -55,9 +55,11 @@ def test_ppu_schedule_honors_cadence_and_stage_exclusions(cron):
     nightly = _test("tests/fast-gpu/test_nightly.py", ["precision"], nightly=True)
     e2e = _test("tests/e2e/test_training.py", ["precision"])
     policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
-    groups = ppu_fast.select_files([regular, nightly, e2e], policy.cadence, policy.raw_labels, policy.skipped_stages)
+    selected_by_device = ppu_fast.select_files(
+        [regular, nightly, e2e], policy.cadence, policy.raw_labels, policy.skipped_stages
+    )
     # Sunday gives dual-backend suites a second pass. The fast suite only runs on Ray.
-    assert groups == ({} if cron == "0 15 * * 0" else {1: [regular, nightly]})
+    assert selected_by_device == ({} if cron == "0 15 * * 0" else {1: [regular, nightly]})
 
 
 def test_ppu_planner_reports_skipped_files_without_reserving_devices(tmp_path, monkeypatch, capsys):
