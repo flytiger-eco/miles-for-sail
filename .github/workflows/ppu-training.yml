@@ -1,8 +1,11 @@
-name: PPU two-card training
+name: PPU GSM8K training
 
 on:
   workflow_call:
     inputs:
+      test_file:
+        type: string
+        default: ''
       image_tag:
         type: string
         required: true
@@ -12,7 +15,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.test_file }}
   cancel-in-progress: true
 
 jobs:
@@ -30,11 +33,27 @@ jobs:
       packages: read
     outputs:
       ref: ${{ steps.resolve.outputs.ref }}
+      file: ${{ steps.recipe.outputs.file }}
+      devices: ${{ steps.recipe.outputs.devices }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          sparse-checkout: .github/actions/resolve-dependency-refs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate the training file before allocating devices
+        id: recipe
+        env:
+          TEST_FILE: ${{ inputs.test_file }}
+        run: |
+          python - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import os
+          from tests.ci.ppu_fast import training_recipe
+          recipe = training_recipe(os.environ["TEST_FILE"])
+          print(f"file={recipe.filename}")
+          print(f"devices={recipe.required_gpus}")
+          PYTHON
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -58,13 +77,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Train Qwen2.5-0.5B-Instruct on GSM8K with two PPUs
+      - name: Train Qwen2.5-0.5B-Instruct on GSM8K
         uses: flytiger-eco/shared-workflows/cluster-task@66338b3ca51e5042e46be4a0de1d9a5528eeb7ae
         with:
           namespace: ppu-sched
           node_selector: board-type=ZW-M890P
           nnodes: 0
-          nproc_per_node: 2
+          nproc_per_node: ${{ needs.image.outputs.devices }}
           image: ${{ needs.image.outputs.ref }}
           timeout_minutes: 60
           extra_env: PPU_UT_ROOT=${{ secrets.PPU_UT_ROOT }}
@@ -140,5 +159,6 @@ jobs:
             stage_inputs "$model_cache" model "$model" 7ae557604adf67be50417f59c2c2f167def9a775 "${model_files[@]}"
             stage_inputs "$data_cache" dataset "$dataset" 0cbd9f31d91ac21a7613dcbc7fef992adac459ae "${data_files[@]}"
 
-            echo "Testing ${{ github.sha }} on two PPUs"
-            python3 -u tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py
+            echo "Testing ${{ github.sha }} on ${{ needs.image.outputs.devices }} PPUs"
+            python3 -c 'from tests.ci.ppu_fast import check_devices; check_devices(${{ needs.image.outputs.devices }})'
+            python3 -u "${{ needs.image.outputs.file }}"

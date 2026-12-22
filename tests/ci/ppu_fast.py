@@ -40,6 +40,11 @@ _SINGLE_SLICE_FILES = {
 }
 
 _GSM8K = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py"
+# Only these training scripts use the staged Qwen and GSM8K inputs.
+_GSM8K_FILES = {
+    _GSM8K,
+    "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_async_short.py",
+}
 
 
 def select_files(registrations, cadence, labels, skipped):
@@ -47,13 +52,23 @@ def select_files(registrations, cadence, labels, skipped):
     return _select_cuda(fast, cadence, labels, skipped)
 
 
-def select_gsm8k(registrations, cadence, labels, skipped):
-    # The dedicated training workflow reserves two devices and prepares NAS inputs.
-    training = [r for r in registrations if r.filename == _GSM8K]
-    groups = _select_cuda(training, cadence, labels, skipped)
-    if groups and set(groups) != {2}:
-        raise ValueError("PPU GSM8K training requires a two-device registration")
-    return bool(groups)
+def select_gsm8k(registrations, cadence, labels, skipped, *, path_owned=False):
+    # Path ownership applies only to the original synchronous test. A label
+    # can still select other training scripts in the same PR.
+    files = _GSM8K_FILES - {_GSM8K} if path_owned else _GSM8K_FILES
+    training = [r for r in registrations if r.filename in files]
+    selected = _select_cuda(training, cadence, labels, skipped)
+    return [test.filename for tests in selected.values() for test in tests]
+
+
+def training_recipe(filename):
+    filename = filename or _GSM8K
+    if filename not in _GSM8K_FILES:
+        raise ValueError("Unsupported PPU training file")
+    tests = [r for r in collect_tests([filename]) if r.backend == HWBackend.CUDA and not r.disabled]
+    if len(tests) != 1 or tests[0].required_gpus != 2:
+        raise ValueError(f"Expected an enabled two-device registration for {filename}")
+    return tests[0]
 
 
 def _select_cuda(candidates, cadence, labels, skipped):
@@ -180,7 +195,8 @@ def main():
                 print(test.filename)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"devices={json.dumps(sorted(groups))}", file=output)
-            print(f"gsm8k={json.dumps(select_gsm8k(*inputs))}", file=output)
+            training = select_gsm8k(*inputs, path_owned=os.environ.get("GSM8K_BY_PATH") == "true")
+            print(f"gsm8k={json.dumps(training)}", file=output)
         return
 
     if args.devices not in groups:

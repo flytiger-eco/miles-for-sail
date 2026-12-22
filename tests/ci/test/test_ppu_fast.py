@@ -77,7 +77,7 @@ def test_ppu_schedule_honors_cadence_and_stage_exclusions(cron):
 def test_gsm8k_follows_registered_labels_outside_fast_matrix(labels, selected, monkeypatch):
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     regs = ppu_fast.collect_tests([ppu_fast._GSM8K])
-    assert ppu_fast.select_gsm8k(regs, "regular", labels, []) is selected
+    assert ppu_fast.select_gsm8k(regs, "regular", labels, []) == ([ppu_fast._GSM8K] if selected else [])
     assert ppu_fast.select_files(regs, "regular", labels, []) == {}
 
 
@@ -87,15 +87,31 @@ def test_gsm8k_follows_scheduled_stage_filter(cron, monkeypatch):
     regs = ppu_fast.collect_tests([ppu_fast._GSM8K])
     policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
     selected = ppu_fast.select_gsm8k(regs, policy.cadence, policy.raw_labels, policy.skipped_stages)
-    assert selected == (cron != "0 15 * * 0")
+    assert selected == ([] if cron == "0 15 * * 0" else [ppu_fast._GSM8K])
 
 
-def test_gsm8k_accepts_only_the_enabled_two_device_recipe():
+def test_gsm8k_path_ownership_preserves_other_registered_recipes(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    regs = ppu_fast.collect_tests(sorted(ppu_fast._GSM8K_FILES))
+    labels = ["run-ci-short", "run-ci-mooncake"]
+    selected = ppu_fast.select_gsm8k(regs, "regular", labels, [])
+    assert sorted(selected) == sorted(ppu_fast._GSM8K_FILES)
+    by_label = ppu_fast.select_gsm8k(regs, "regular", labels, [], path_owned=True)
+    assert sorted(by_label) == sorted(ppu_fast._GSM8K_FILES - {ppu_fast._GSM8K})
+    assert ppu_fast.training_recipe("").filename == ppu_fast._GSM8K
+    for file in selected:
+        assert ppu_fast.training_recipe(file).required_gpus == 2
+    with pytest.raises(ValueError, match="Unsupported"):
+        ppu_fast.training_recipe("tests/e2e/short/test_other.py")
+
+
+def test_gsm8k_accepts_only_the_enabled_two_device_recipe(monkeypatch):
     other = _test("tests/e2e/short/test_other.py", ["short"], devices=2)
     disabled = _test(ppu_fast._GSM8K, ["short"], devices=2, disabled="paused")
     assert not ppu_fast.select_gsm8k([other, disabled], "regular", ["run-ci-all"], [])
     with pytest.raises(ValueError, match="two-device"):
-        ppu_fast.select_gsm8k([_test(ppu_fast._GSM8K, ["short"], devices=4)], "regular", ["run-ci-all"], [])
+        monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: [disabled])
+        ppu_fast.training_recipe(ppu_fast._GSM8K)
 
 
 def test_ppu_planner_reports_skipped_files_without_reserving_devices(tmp_path, monkeypatch, capsys):
@@ -124,7 +140,7 @@ def test_ppu_planner_reports_skipped_files_without_reserving_devices(tmp_path, m
     assert all(row["status"] == "skipped" and row["reason"] for row in skips)
     assert all("#81" in reasons[test.filename] for test in known_issues)
     assert [line for line in lines if line.startswith("tests/")] == [shared.filename]
-    assert output.read_text().splitlines() == ["devices=[2]", "gsm8k=false"]
+    assert output.read_text().splitlines() == ["devices=[2]", "gsm8k=[]"]
 
 
 @pytest.mark.parametrize(
@@ -380,10 +396,11 @@ def test_gsm8k_has_one_owner_on_main_prs():
     assert paths["if"] == "github.event_name == 'pull_request' && github.base_ref == 'main'"
     assert paths["run"] in inputs["run"]
     assert "needs.changes.outputs.train == 'true'" in docker["training"]["if"]
-    assert (
-        "steps.plan.outputs.gsm8k == 'true' && steps.paths.outputs.train != 'true'" in jobs["plan"]["outputs"]["gsm8k"]
-    )
-    assert jobs["gsm8k"]["if"] == "needs.plan.outputs.gsm8k == 'true'"
+    plan = next(step for step in jobs["plan"]["steps"] if step.get("id") == "plan")
+    assert plan["env"]["GSM8K_BY_PATH"] == "${{ steps.paths.outputs.train }}"
+    assert jobs["gsm8k"]["if"] == "needs.plan.outputs.gsm8k != '[]'"
+    assert jobs["gsm8k"]["with"]["test_file"] == "${{ matrix.file }}"
+    assert jobs["gsm8k"]["strategy"]["matrix"]["file"] == "${{ fromJSON(needs.plan.outputs.gsm8k) }}"
     assert jobs["gsm8k"]["uses"] == docker["training"]["uses"] == "./.github/workflows/ppu-training.yml"
     assert set(jobs["gsm8k"]["secrets"]) == {"PPU_UT_ROOT"}
     assert "PPU_UT_ROOT" not in str(jobs["run"])
