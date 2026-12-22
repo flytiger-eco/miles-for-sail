@@ -3,8 +3,8 @@
 # docker/build.py:
 #       python docker/build.py --variant sail --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
 #
-# Built on the upstream sglang-miles checkout with SAIL patches for dual GEMM
-# and JIT compatibility, on the SAIL base image and its matching platform packages.
+# Built on the SAIL base image with matching platform packages and sglang-miles
+# patches for dual GEMM, activation math, JIT flags and FP4 conversion.
 # This torch 2.13 image supports Megatron training. TorchTitan requires torch >=2.14.
 
 ARG SAIL_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.1-2.13.0-ubuntu24.04-cuda13.0-py312-20261103

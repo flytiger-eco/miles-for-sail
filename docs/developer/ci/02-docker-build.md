@@ -108,7 +108,7 @@ During the [CI rollout](https://github.com/flytiger-eco/miles-for-sail/issues/72
 
 Remove the baseline file after all CI changes have merged to resume tracking the dependency branches and selecting images as follows.
 
-Fast PPU tests use `dev-sail` on scheduled runs and on PRs whose SAIL input hash matches the base. When a PR changes that hash, the planner waits for `pr-<number>-sail` with the matching `miles.image-inputs` label. All shards share one image digest pinned before device allocation.
+Fast PPU tests use `dev-sail` on scheduled runs and on PRs whose SAIL input hash matches the base. When a PR into `main` changes that hash, the planner selects `pr-<number>-sail`. For both tags it waits for the digest whose `miles.image-inputs` label matches the checkout. PRs into other branches cannot build changed image inputs and fail before polling. All shards share one image digest pinned before device allocation.
 
 For eligible same-repository PRs, `ppu-docker-build.yml` calls `ppu-training.yml` when the training workflow, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-PPU training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-sail` digest.
 
