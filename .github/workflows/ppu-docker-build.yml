@@ -4,11 +4,15 @@ name: Build Zhenwu-M890 Image
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
 jobs:
   changes:
+    # A retarget to main transfers ownership of path-triggered GSM8K to this workflow.
+    # Title or description edits must not start a new build or training run.
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read

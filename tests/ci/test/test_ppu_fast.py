@@ -368,7 +368,13 @@ def test_ppu_gates_same_repository_prs_and_default_branch_schedules():
 def test_gsm8k_has_one_owner_on_main_prs():
     workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
     jobs = yaml.safe_load((workflows / "_run-ppu-fast.yml").read_text())["jobs"]
-    docker = yaml.safe_load((workflows / "ppu-docker-build.yml").read_text())["jobs"]
+    workflow = yaml.safe_load((workflows / "ppu-docker-build.yml").read_text())
+    docker = workflow["jobs"]
+    # PyYAML parses the unquoted workflow key "on" as True.
+    trigger = workflow[True]["pull_request"]
+    assert trigger["branches"] == ["main"]
+    assert set(trigger["types"]) == {"opened", "synchronize", "reopened", "edited"}
+    assert docker["changes"]["if"] == "github.event.action != 'edited' || github.event.changes.base.ref.from != ''"
     paths = next(step for step in jobs["plan"]["steps"] if step.get("id") == "paths")
     inputs = next(step for step in docker["changes"]["steps"] if step.get("id") == "inputs")
     assert paths["if"] == "github.event_name == 'pull_request' && github.base_ref == 'main'"
