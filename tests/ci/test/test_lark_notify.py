@@ -8,6 +8,7 @@ import urllib.error
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.ci.ci_register import register_cpu_ci
 
@@ -548,6 +549,18 @@ def test_every_configuration_file_the_analyzer_reads_is_checked_out():
     for name in ("DEFAULT_POLICY_PATH", "DEFAULT_SCHEMA_PATH", "DEFAULT_PROMPT_PATH", "DEFAULT_TAGS_PATH"):
         relative = analyzer[name].relative_to(repo_root).as_posix()
         assert f"\n            {relative}\n" in workflow, f"{relative} is missing from sparse-checkout"
+
+
+def test_downstream_schedule_preview_cannot_send_or_rerun():
+    job = yaml.safe_load(WORKFLOW_PATH.read_text())["jobs"]["preview-scheduled-status"]
+    assert "github.repository == 'flytiger-eco/miles-for-sail'" in job["if"]
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert "github.event_name == 'workflow_dispatch' && inputs.dry_run" in job["if"]
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    assert "environment" not in job and "secrets." not in str(job)
+    command = job["steps"][-1]["run"]
+    assert '--repo "$GITHUB_REPOSITORY" --dry-run ci-status --run-id "$RUN_ID"' in command
+    assert "--any-event" not in command
 
 
 def test_notifier_workflow_pins_its_identity_boundaries():

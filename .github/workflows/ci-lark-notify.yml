@@ -104,3 +104,31 @@ jobs:
             --run-id "$RUN_ID" \
             ${{ github.event_name == 'workflow_dispatch' && '--any-event' || '' }} \
             ${{ github.event_name == 'workflow_run' && vars.CI_STATUS_CARD == 'off' && '--rerun-only' || '' }}
+
+  preview-scheduled-status:
+    # Downstream operators can inspect a scheduled run without granting
+    # rerun permissions or configuring a webhook or analysis credentials.
+    if: >-
+      github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.dry_run
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows/scripts/lark_notify.py
+            .github/workflows/scripts/ci_failure_analysis.py
+            .github/workflows/policies
+            .github/workflows/prompts
+          sparse-checkout-cone-mode: false
+      - name: Preview the scheduled run in the job log
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          python3 .github/workflows/scripts/lark_notify.py --repo "$GITHUB_REPOSITORY" --dry-run ci-status --run-id "$RUN_ID"
