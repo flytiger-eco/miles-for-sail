@@ -31,3 +31,6 @@ torchvision==0.26.0
 typed-argument-parser>=1.10,<2
 wheel
 xgrammar==0.2.1
+
+# Register the SGLang plugin and resolve its imports from this checkout.
+-e ./packages/miles-gpu-delta
