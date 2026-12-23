@@ -31,7 +31,8 @@ def api(monkeypatch):
             "protection_rules": [approval] if name == "release" else [],
         }
         data[f"{path}/deployment-branch-policies"] = refs
-        data[f"{path}/secrets"] = [KEY]
+        if name == "publish":
+            data[f"{path}/secrets"] = [KEY]
 
     def request(args):
         assert args[:6] == ["gh", "api", "--hostname", "github.com", "--method", "GET"]
@@ -62,11 +63,11 @@ def run(monkeypatch, *args):
 
 
 @pytest.mark.parametrize("secrets", [[], [LEGACY_KEY]])
-def test_environment_requires_current_key_after_policies(api, monkeypatch, secrets):
-    api["environments/release/secrets"] = secrets
+def test_publish_requires_current_key_after_policies(api, monkeypatch, secrets):
+    api["environments/publish/secrets"] = secrets
     run(monkeypatch, "policies")
     for args in [("cleanup", "--cutover", CUTOVER), ("final",)]:
-        with pytest.raises(SystemExit, match="Missing CI_APP_PRIVATE_KEY in release"):
+        with pytest.raises(SystemExit, match="Missing CI_APP_PRIVATE_KEY in publish"):
             run(monkeypatch, *args)
 
 

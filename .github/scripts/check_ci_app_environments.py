@@ -88,8 +88,8 @@ def main():
 
     for name, refs in REFS.items():
         check_environment(name, refs)
-        if args.stage != "policies" and KEY not in secret_names(f"environments/{name}/secrets"):
-            raise SystemExit(f"Missing {KEY} in {name}.")
+    if args.stage != "policies" and KEY not in secret_names("environments/publish/secrets"):
+        raise SystemExit(f"Missing {KEY} in publish.")
 
     if args.stage == "cleanup":
         check_old_runs(args.cutover)
