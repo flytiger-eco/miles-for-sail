@@ -178,21 +178,27 @@ def main():
     # cluster-task sets its own pod topology. Let each test start its local ranks.
     for key in ("RANK", "LOCAL_RANK", "WORLD_SIZE", "LOCAL_WORLD_SIZE", "NODE_RANK", "MASTER_ADDR", "MASTER_PORT"):
         os.environ.pop(key, None)
-    start = time.monotonic()
-    with tempfile.TemporaryDirectory() as tmp:
-        results = [run_file(test, Path(tmp) / f"{i}.xml") for i, test in enumerate(tests)]
+    results = []
     # The Actions job runs on a CPU launcher. Count only the measured test
     # window in this pod, excluding queue time, image pulls and device setup.
-    seconds = time.monotonic() - start
-    summary = dict(
-        devices=args.devices,
-        files=len(tests),
-        passed=sum(results),
-        estimated_seconds=sum(test.est_time for test in tests),
-        seconds=round(seconds, 2),
-        device_seconds=round(seconds * args.devices, 2),
-    )
-    print("PPU_SHARD", json.dumps(summary), flush=True)
+    start = time.monotonic()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, test in enumerate(tests):
+                results.append(run_file(test, Path(tmp) / f"{i}.xml"))
+    finally:
+        # A launcher error can abort the shard before every file emits PPU_RESULT.
+        seconds = time.monotonic() - start
+        summary = dict(
+            devices=args.devices,
+            files=len(tests),
+            passed=sum(results),
+            missing_results=len(tests) - len(results),
+            estimated_seconds=sum(test.est_time for test in tests),
+            seconds=round(seconds, 2),
+            device_seconds=round(seconds * args.devices, 2),
+        )
+        print("PPU_SHARD", json.dumps(summary), flush=True)
     print(f"PPU files passed: {sum(results)}/{len(tests)}")
     if not all(results):
         raise SystemExit(1)
