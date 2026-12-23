@@ -1,4 +1,4 @@
-"""Select PPU fast tests and GSM8K training. Run each fast file in isolation."""
+"""Plan PPU jobs from CUDA registrations. Run each enabled fast file in isolation."""
 
 import argparse
 import ast
@@ -11,11 +11,12 @@ import time
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 
 from tests.ci.ci_policy import resolve_policy
 from tests.ci.ci_register import CIRegistry, HWBackend, collect_tests, discover_ci_files, file_timeout
-from tests.ci.run_suite import CI_SUITES, filter_tests
+from tests.ci.run_suite import CI_SUITES, cluster_backend_groups, filter_tests
 
 # Skip before collection until the PPU image can install TorchTitan (torch >=2.14).
 # The shared torch-native offload test also has the torchtitan label and must still run.
@@ -43,24 +44,47 @@ _GSM8K = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py"
 # Only these training scripts use the staged Qwen and GSM8K inputs.
 _GSM8K_FILES = {
     _GSM8K,
+    "tests/e2e/lora/test_lora_qwen2.5_0.5B.py",
+    "tests/e2e/short/test_qwen2.5_0.5B_compact_rollout.py",
+    "tests/e2e/short/test_qwen2.5_0.5B_fully_async_colocate.py",
     "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_legacy_api.py",
     "tests/e2e/short/test_qwen2.5_0.5B_fully_async_eval.py",
     "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_async_short.py",
 }
 
 
-def select_files(registrations, cadence, labels, skipped):
-    fast = [r for r in registrations if r.filename.startswith("tests/fast-gpu/")]
-    return _select_cuda(fast, cadence, labels, skipped)
+@dataclass(frozen=True)
+class PlannedCase:
+    test: CIRegistry
+    backend: str
+    route: str
+    reason: str = ""
 
 
-def select_gsm8k(registrations, cadence, labels, skipped, *, path_owned=False):
-    # Path ownership applies only to the original synchronous test. A label
-    # can still select other training scripts in the same PR.
-    files = _GSM8K_FILES - {_GSM8K} if path_owned else _GSM8K_FILES
-    training = [r for r in registrations if r.filename in files]
-    selected = _select_cuda(training, cadence, labels, skipped)
-    return [test.filename for tests in selected.values() for test in tests]
+def _route(test: CIRegistry, backend: str, path_owned: bool) -> PlannedCase:
+    filename = test.filename
+    if filename in _PPU_SKIPS:
+        return PlannedCase(test, backend, "skipped", _PPU_SKIPS[filename])
+    if backend != "ray":
+        return PlannedCase(test, backend, "pending", "PPU Kubernetes execution needs validation (#72)")
+    if filename.startswith("tests/fast-gpu/"):
+        return PlannedCase(test, backend, "fast")
+    if filename in _GSM8K_FILES:
+        # The path workflow owns only the synchronous recipe, even on a later label event.
+        return PlannedCase(test, backend, "path" if path_owned and filename == _GSM8K else "training")
+    return PlannedCase(test, backend, "pending", "PPU inputs and hardware assertions need validation (#72)")
+
+
+def select_files(cases):
+    groups = defaultdict(list)
+    for case in cases:
+        if case.route == "fast":
+            groups[case.test.required_gpus].append(case.test)
+    return dict(groups)
+
+
+def select_gsm8k(cases):
+    return [case.test.filename for case in cases if case.route == "training"]
 
 
 def training_recipe(filename):
@@ -73,14 +97,15 @@ def training_recipe(filename):
     return tests[0]
 
 
-def _select_cuda(candidates, cadence, labels, skipped):
+def plan_cases(registrations, cadence, labels, skipped, *, path_owned=False) -> list[PlannedCase]:
+    """Apply the upstream selection before checking which PPU batches are ready."""
     policy = resolve_policy(cadence, set(labels))
-    groups = defaultdict(dict)
+    cases = {}
     for suite in CI_SUITES[HWBackend.CUDA]:
         if suite in skipped:
             continue
         tests, _ = filter_tests(
-            candidates,
+            registrations,
             HWBackend.CUDA,
             suite,
             policy.admit_nightly_tests,
@@ -88,10 +113,12 @@ def _select_cuda(candidates, cadence, labels, skipped):
             policy.dispatch_arches,
             policy.absorb,
         )
-        for test in tests:
-            # Several CUDA architectures can select the same file. PPU runs it once.
-            groups[test.required_gpus][test.filename] = test
-    return {count: list(files.values()) for count, files in groups.items()}
+        groups = cluster_backend_groups(tests, HWBackend.CUDA, suite, policy.cluster_backends)
+        for backend, group in groups.items():
+            for test in group:
+                # Multiple CUDA architectures can select one file. Preserve distinct cluster backends.
+                cases[test.filename, backend] = _route(test, backend, path_owned)
+    return list(cases.values())
 
 
 def check_devices(count):
@@ -180,24 +207,24 @@ def main():
         os.environ["CI_LABELS"].split(),
         os.environ.get("CI_SKIPPED", "").split(),
     )
-    groups = defaultdict(list)
-    for count, tests in select_files(*inputs).items():
-        for test in tests:
-            reason = _PPU_SKIPS.get(test.filename)
-            if reason is None:
-                groups[count].append(test)
-            elif args.devices is None:
-                record = dict(file=test.filename, status="skipped", reason=reason, seconds=0, exit_code=None)
-                print("PPU_RESULT", json.dumps(record))
-
+    cases = plan_cases(*inputs, path_owned=os.environ.get("GSM8K_BY_PATH") == "true")
+    groups = select_files(cases)
     if args.devices is None:
+        for case in cases:
+            if case.route not in ("pending", "skipped"):
+                continue
+            record = dict(file=case.test.filename, backend=case.backend, reason=case.reason)
+            if case.route == "pending":
+                print("PPU_PENDING", json.dumps(dict(record, devices=case.test.required_gpus)))
+            else:
+                print("PPU_RESULT", json.dumps(dict(record, status="skipped", seconds=0, exit_code=None)))
         for count, tests in sorted(groups.items()):
             print(f"{count} PPU(s): {len(tests)} files, {sum(t.est_time for t in tests)}s estimated")
             for test in tests:
                 print(test.filename)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"devices={json.dumps(sorted(groups))}", file=output)
-            training = select_gsm8k(*inputs, path_owned=os.environ.get("GSM8K_BY_PATH") == "true")
+            training = select_gsm8k(cases)
             print(f"gsm8k={json.dumps(training)}", file=output)
         return
 
