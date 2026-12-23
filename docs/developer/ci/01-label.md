@@ -206,7 +206,7 @@ The workflows of [`registered`](/developer/ci/07-execution#test-unit-strategies)
 
 These workflows treat `pull_request.closed` (including merges) as cancellation-only: each close event shares its workflow's PR concurrency group, cancels queued or running runs of that workflow, and starts no resolver or test jobs.
 
-They also expose reusable `workflow_call` entry points. Called runs group concurrency by `inputs.ref`, so redispatching the same release branch cancels the older run; each workflow's literal prefix (`pr-test-`, `pr-test-rocm-`) keeps the workflows in separate concurrency groups.
+They also expose reusable `workflow_call` entry points. Called runs group concurrency by `inputs.ref`. Release cuts pass `inputs.release_branch` to `pr-test.yml` as the grouping key so redispatching the same branch cancels the older run even when the commit changes. Each workflow has its own concurrency prefix.
 
 ## Policy resolution
 
