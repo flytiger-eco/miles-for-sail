@@ -17,28 +17,29 @@ elif [[ -n "$tag" ]]; then
     ref="$repo@sha256:$digest"
 else
     # Only the fast suite chooses between the development and PR images.
+    current=$(python3 docker/image_inputs.py --variant sail --rev HEAD)
     tag=dev-sail
     if [[ -n "${PR_NUMBER:-}" ]]; then
-        current=$(python3 docker/image_inputs.py --variant sail --rev HEAD)
         base=$(python3 docker/image_inputs.py --variant sail --rev HEAD^1)
         if [[ "$base" != "$current" ]]; then
+            if [[ "${GITHUB_BASE_REF:-}" != main ]]; then
+                echo "::error::Only PRs targeting main publish SAIL images. Retarget before testing changed image inputs."
+                exit 1
+            fi
             tag="pr-${PR_NUMBER}-sail"
         fi
     fi
-    # Publishing runs independently. A stale PR tag can point to another input hash.
+    # Either tag can be stale while the independent build publishes. Inspect by
+    # digest so a tag change between the two registry requests cannot race us.
     while true; do
         if digest=$(docker buildx imagetools inspect "$repo:$tag" --raw | sha256sum | cut -d' ' -f1); then
             ref="$repo@sha256:$digest"
-            if [[ "$tag" == dev-sail ]]; then
-                break
-            fi
-            published=$(docker buildx imagetools inspect "$ref" --format '{{ json .Image }}' |
-                python3 docker/image_inputs.py --read-label)
-            if [[ "$published" == "$current" ]]; then
+            if published=$(docker buildx imagetools inspect "$ref" --format '{{ json .Image }}' |
+                python3 docker/image_inputs.py --read-label) && [[ "$published" == "$current" ]]; then
                 break
             fi
         fi
-        echo "Waiting for $tag${current:+ at image inputs $current}"
+        echo "Waiting for $tag at image inputs $current"
         sleep 45
     done
 fi
