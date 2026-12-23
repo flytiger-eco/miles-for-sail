@@ -1,6 +1,7 @@
 """Compare PPU routing with the native CUDA file and cluster backend selection."""
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,8 @@ def test_plan_matches_native_selection_by_file_and_backend(registrations, trigge
             assert case.route == "pending" and case.reason.strip(), filename
         elif filename.startswith("tests/fast-gpu/"):
             assert case.route == "fast", filename
+        elif filename in ppu_fast._DISTRIBUTED_E2E:
+            assert case.route == "distributed", filename
         elif filename in ppu_fast._GSM8K_FILES:
             assert case.route == "training", filename
         else:
@@ -99,6 +102,7 @@ def test_unvalidated_e2e_does_not_request_a_job(registrations, monkeypatch, tmp_
         if r.backend == HWBackend.CUDA
         and r.filename.startswith("tests/e2e/")
         and r.filename not in ppu_fast._GSM8K_FILES
+        and r.filename not in ppu_fast._DISTRIBUTED_E2E
         and not r.disabled
         and not r.nightly
     )
@@ -118,3 +122,34 @@ def test_unvalidated_e2e_does_not_request_a_job(registrations, monkeypatch, tmp_
     entry = json.loads(log.removeprefix("PPU_PENDING "))
     assert entry["file"] == test.filename and entry["devices"] == test.required_gpus
     assert entry["backend"] and entry["reason"]
+
+
+@pytest.mark.parametrize(
+    "label,devices,expected",
+    [
+        ("lora", 2, {"test_shared_outer_slots.py", "test_slot_checkpoint_resume.py"}),
+        ("multi-lora", 2, {"test_shared_outer_slots.py"}),
+        ("precision", 4, {"test_hf_attention_cp_relayout.py", "test_qwen3_5_cp_correctness.py"}),
+    ],
+)
+def test_distributed_e2e_uses_native_script_and_device_count(
+    registrations, monkeypatch, tmp_path, label, devices, expected
+):
+    regs = [r for r in registrations if r.filename in ppu_fast._DISTRIBUTED_E2E]
+    cases = ppu_fast.plan_cases(regs, "regular", [f"run-ci-{label}"], [])
+    assert not ppu_fast.select_gsm8k(cases)
+    groups = ppu_fast.select_files(cases)
+    assert set(groups) == {devices}
+    assert {Path(r.filename).name for r in groups[devices]} == expected
+
+    calls = []
+
+    def run(cmd, *, cwd):
+        assert cwd is None
+        calls.append(cmd[3:])
+        return ppu_fast.subprocess.CompletedProcess(cmd, returncode=0)
+
+    monkeypatch.setattr(ppu_fast.subprocess, "run", run)
+    for test in groups[devices]:
+        assert ppu_fast.run_file(test, tmp_path / "unused.xml")
+    assert calls == [[sys.executable, r.filename] for r in groups[devices]]
