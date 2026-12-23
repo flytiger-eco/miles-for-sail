@@ -126,4 +126,4 @@ jobs:
     with:
       image_tag: ${{ needs.build.result == 'success' && format('pr-{0}-sail', github.event.pull_request.number) || 'dev-sail' }}
     secrets:
-      PPU_UT_ROOT: ${{ secrets.PPU_UT_ROOT }}
+      PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}

@@ -244,7 +244,7 @@ jobs:
       packages: read
     uses: ./.github/workflows/_run-ppu-fast.yml
     secrets:
-      PPU_UT_ROOT: ${{ secrets.PPU_UT_ROOT }}
+      PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}
     with:
       cadence: ${{ needs.resolve-ci-policy.outputs.cadence }}
       raw_labels: ${{ needs.resolve-ci-policy.outputs.raw_labels }}

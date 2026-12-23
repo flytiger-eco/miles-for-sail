@@ -3,7 +3,7 @@ name: PPU fast tests
 on:
   workflow_call:
     secrets:
-      PPU_UT_ROOT:
+      PPU_UT_ROOT_AISW:
         required: true
     inputs:
       cadence:
@@ -87,7 +87,7 @@ jobs:
       image_tag: dev-sail
       test_file: ${{ matrix.file }}
     secrets:
-      PPU_UT_ROOT: ${{ secrets.PPU_UT_ROOT }}
+      PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}
 
   run:
     needs: plan
