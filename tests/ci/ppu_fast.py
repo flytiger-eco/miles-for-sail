@@ -1,4 +1,4 @@
-"""Plan PPU jobs from CUDA registrations. Run each enabled fast file in isolation."""
+"""Plan PPU jobs from CUDA registrations. Run fast tests and standalone distributed scripts in isolation."""
 
 import argparse
 import ast
@@ -40,6 +40,15 @@ _SINGLE_SLICE_FILES = {
     "tests/fast-gpu/test_fsdp_gated_deltanet_packing.py",
 }
 
+# Each of these E2Es starts its own local workers and generates its inputs.
+# Run the original script in the device shard without staging a training dataset.
+_DISTRIBUTED_E2E = {
+    "tests/e2e/lora/test_shared_outer_slots.py",
+    "tests/e2e/lora/test_slot_checkpoint_resume.py",
+    "tests/e2e/precision/test_hf_attention_cp_relayout.py",
+    "tests/e2e/precision/test_qwen3_5_cp_correctness.py",
+}
+
 _GSM8K = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py"
 # Only these training scripts use the staged Qwen and GSM8K inputs.
 _GSM8K_FILES = {
@@ -75,6 +84,8 @@ def _route(test: CIRegistry, backend: str, path_owned: bool) -> PlannedCase:
         return PlannedCase(test, backend, "pending", "PPU Kubernetes execution needs validation (#72)")
     if filename.startswith("tests/fast-gpu/"):
         return PlannedCase(test, backend, "fast")
+    if filename in _DISTRIBUTED_E2E:
+        return PlannedCase(test, backend, "distributed")
     if filename in _GSM8K_FILES:
         # The path workflow owns only the synchronous recipe, even on a later label event.
         return PlannedCase(test, backend, "path" if path_owned and filename == _GSM8K else "training")
@@ -84,7 +95,7 @@ def _route(test: CIRegistry, backend: str, path_owned: bool) -> PlannedCase:
 def select_files(cases):
     groups = defaultdict(list)
     for case in cases:
-        if case.route == "fast":
+        if case.route in ("fast", "distributed"):
             groups[case.test.required_gpus].append(case.test)
     return dict(groups)
 
@@ -160,7 +171,7 @@ def bootstraps_torchrun(path: Path) -> bool:
 def run_file(test: CIRegistry, report: Path) -> bool:
     single_slice = test.filename in _SINGLE_SLICE_FILES
     filename = str(Path(test.filename).resolve()) if single_slice else test.filename
-    script = bootstraps_torchrun(Path(filename))
+    script = test.filename in _DISTRIBUTED_E2E or bootstraps_torchrun(Path(filename))
     cmd = (
         [sys.executable, filename]
         if script
