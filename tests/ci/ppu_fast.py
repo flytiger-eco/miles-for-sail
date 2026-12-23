@@ -51,6 +51,8 @@ _GSM8K_FILES = {
     "tests/e2e/short/test_qwen2.5_0.5B_external_rollout.py",
     "tests/e2e/short/test_qwen2.5_0.5B_fully_async_colocate.py",
     "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_legacy_api.py",
+    "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_ray_rpc_comm_mooncake_store.py",
+    "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_ray_rpc_comm_ray_store.py",
     "tests/e2e/short/test_qwen2.5_0.5B_fully_async_eval.py",
     "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_async_short.py",
     "tests/e2e/short/test_qwen2.5_0.5B_opd_sglang.py",
