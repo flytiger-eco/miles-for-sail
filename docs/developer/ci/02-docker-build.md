@@ -112,7 +112,7 @@ Fast PPU tests use `dev-sail` on scheduled runs and on PRs whose SAIL input hash
 
 For eligible same-repository PRs into `main`, including PRs retargeted to `main`, `ppu-docker-build.yml` calls `ppu-training.yml` when the training workflow, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-PPU training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-sail` digest.
 
-For other changes, [PR labels and schedules](/developer/ci/01-label) can select the same two-device GSM8K workflow. Both workflows use `.github/scripts/ppu/gsm8k-paths.sh` to check the PR diff. When the Docker workflow handles training, PR Test skips its copy even if the build fails. Label and schedule runs use the shared baseline during the rollout and `dev-sail` afterward.
+For other changes, [PR labels and schedules](/developer/ci/01-label) can select the same two-device GSM8K workflow. Both workflows use `.github/scripts/ppu/gsm8k-paths.sh` to check the PR diff. When the Docker workflow handles synchronous training, PR Test skips its copy even if the build fails. Other registered recipes in [`_GSM8K_FILES`](https://github.com/flytiger-eco/miles-for-sail/blob/main/tests/ci/ppu_fast.py) use the same staged data and their own registered device counts. Label and schedule runs use the shared baseline during the rollout and `dev-sail` afterward.
 
 The job copies cached inputs from the NAS into a temporary directory, downloads missing files from pinned snapshots and caches them without replacing existing files. It runs `tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py` directly with the Hugging Face Hub offline.
 
