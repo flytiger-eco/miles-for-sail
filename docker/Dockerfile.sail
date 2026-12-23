@@ -98,7 +98,7 @@ RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
         -r /tmp/miles-python-requirements.txt 'datasets>=3.6,<4.8' 'numpy<1.28' \
         'pyarrow==25.0.1' \
         'onnx==1.23.2' \
-        'blobfile==3.0.0' 'openai==2.8.0' 'python-dateutil<3' 'tokenizers==0.23.2' \
+        'blobfile==3.0.0' 'openai==2.8.0' 'python-dateutil>=2.9,<3' 'tokenizers==0.23.2' \
         'soundfile==0.13.1' 'six>=1.17.0' 'compressed-tensors==0.18.0' \
         opentelemetry-sdk opentelemetry-api opentelemetry-semantic-conventions \
         anthropic build easydict einops fastapi gguf interegular 'meteorjson>=3.13.0,<4' msgspec partial-json-parser \
@@ -180,7 +180,10 @@ RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
         'spmd_types==0.3.1' 'torch_remat==0.2.2' 'torch_checkpointing==0.1.1' 'grain==0.2.18' && \
     pip install --no-deps --index-url https://pypi.org/simple 'attn-gym==0.0.17'
 
+# The shared MSC installer uses --no-deps. Supply the prerequisites missing from the SAIL base.
 RUN --mount=type=bind,source=docker/install-msc.sh,target=/tmp/install-msc.sh \
+    python3 -m pip install --constraint /tmp/sail-runtime-constraints.txt \
+        'jmespath>=1.0.1,<2' 'lark>=1.2.2,<2' 'prettytable>=3.10,<4' 'PyYAML>=6.0.3,<7' && \
     bash /tmp/install-msc.sh
 
 # The index re-published these sdists (and the modelopt wheel below) after
