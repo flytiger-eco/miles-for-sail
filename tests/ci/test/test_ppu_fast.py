@@ -99,18 +99,29 @@ def test_gsm8k_path_ownership_preserves_other_registered_recipes(monkeypatch):
     by_label = ppu_fast.select_gsm8k(regs, "regular", labels, [], path_owned=True)
     assert sorted(by_label) == sorted(ppu_fast._GSM8K_FILES - {ppu_fast._GSM8K})
     assert ppu_fast.training_recipe("").filename == ppu_fast._GSM8K
-    for file in selected:
-        assert ppu_fast.training_recipe(file).required_gpus == 2
+    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 4]
     with pytest.raises(ValueError, match="Unsupported"):
         ppu_fast.training_recipe("tests/e2e/short/test_other.py")
 
 
-def test_gsm8k_accepts_only_the_enabled_two_device_recipe(monkeypatch):
+def test_gsm8k_eval_uses_its_own_labels_and_stage(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    regs = ppu_fast.collect_tests(sorted(ppu_fast._GSM8K_FILES))
+    filename = "tests/e2e/short/test_qwen2.5_0.5B_fully_async_eval.py"
+    recipe = ppu_fast.training_recipe(filename)
+    assert recipe.required_gpus == 4
+    for label in ["run-ci-fully-async", "run-ci-eval"]:
+        assert ppu_fast.select_gsm8k(regs, "regular", [label], []) == [filename]
+        assert not ppu_fast.select_gsm8k(regs, "regular", [label], [recipe.suite])
+    assert filename not in ppu_fast.select_gsm8k(regs, "regular", ["run-ci-mooncake"], [])
+
+
+def test_gsm8k_requires_an_enabled_registration(monkeypatch):
     other = _test("tests/e2e/short/test_other.py", ["short"], devices=2)
     disabled = _test(ppu_fast._GSM8K, ["short"], devices=2, disabled="paused")
     assert not ppu_fast.select_gsm8k([other, disabled], "regular", ["run-ci-all"], [])
-    with pytest.raises(ValueError, match="two-device"):
-        monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: [disabled])
+    monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: [disabled])
+    with pytest.raises(ValueError, match="one enabled"):
         ppu_fast.training_recipe(ppu_fast._GSM8K)
 
 
