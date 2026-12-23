@@ -32,22 +32,3 @@
 +#if defined(USE_ROCM) || defined(USE_SAIL)
    const fp32x2_t grid{e2m1_value(e2m1_code(scaled.x)), e2m1_value(e2m1_code(scaled.y))};
  #else
---- a/python/sglang/kernels/jit/include/sgl_kernel/deepseek_v4/kv_layout.cuh
-+++ b/python/sglang/kernels/jit/include/sgl_kernel/deepseek_v4/kv_layout.cuh
-@@ -11,6 +11,8 @@
- #include <bit>
- #include <cstdint>
-+#if !defined(USE_ROCM) && !defined(USE_SAIL)
-+#include <cuda_fp4.h>
-+#endif
- #ifndef USE_ROCM
--#include <cuda_fp4.h>
- #include <cuda_fp8.h>
- #endif
-@@ -226,5 +228,5 @@
-   for (uint32_t i = 0; i < kVecSize / 2; ++i) {
-     // IEEE division by the rounded scale, as the reference does; a reciprocal multiply could cross an e2m1 tie.
--#ifdef USE_ROCM
-+#if defined(USE_ROCM) || defined(USE_SAIL)
-     out[i] = static_cast<uint8_t>(fp4::e2m1x2_code({__fdiv_rn(v[2 * i], scale), __fdiv_rn(v[2 * i + 1], scale)}));
- #else
