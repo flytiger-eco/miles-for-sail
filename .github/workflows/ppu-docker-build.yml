@@ -4,11 +4,15 @@ name: Build Zhenwu-M890 Image
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
 jobs:
   changes:
+    # A retarget to main transfers ownership of path-triggered GSM8K to this workflow.
+    # Title or description edits must not start a new build or training run.
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -31,12 +35,7 @@ jobs:
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
             # The checkout is the test merge commit. Its first parent is the PR base.
             base=HEAD^1
-            if ! git diff --quiet "$base" HEAD -- \
-              .github/workflows/ppu-training.yml \
-              scripts/models/qwen2.5-0.5B.py tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py \
-              docker/sail_patch/; then
-              echo "train=true" >> "$GITHUB_OUTPUT"
-            fi
+            bash .github/scripts/ppu/gsm8k-paths.sh
           fi
           build=true
           if git rev-parse --verify --quiet "${base}^{commit}" >/dev/null && git diff --quiet "$base" HEAD -- docker/; then
@@ -127,4 +126,4 @@ jobs:
     with:
       image_tag: ${{ needs.build.result == 'success' && format('pr-{0}-sail', github.event.pull_request.number) || 'dev-sail' }}
     secrets:
-      PPU_UT_ROOT: ${{ secrets.PPU_UT_ROOT }}
+      PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}

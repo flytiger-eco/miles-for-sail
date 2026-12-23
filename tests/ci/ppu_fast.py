@@ -1,4 +1,4 @@
-"""Plan fast GPU registrations for PPU workers and run each file in isolation."""
+"""Select PPU fast tests and GSM8K training. Run each fast file in isolation."""
 
 import argparse
 import ast
@@ -39,16 +39,31 @@ _SINGLE_SLICE_FILES = {
     "tests/fast-gpu/test_fsdp_gated_deltanet_packing.py",
 }
 
+_GSM8K = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py"
+
 
 def select_files(registrations, cadence, labels, skipped):
-    policy = resolve_policy(cadence, set(labels))
     fast = [r for r in registrations if r.filename.startswith("tests/fast-gpu/")]
+    return _select_cuda(fast, cadence, labels, skipped)
+
+
+def select_gsm8k(registrations, cadence, labels, skipped):
+    # The dedicated training workflow reserves two devices and prepares NAS inputs.
+    training = [r for r in registrations if r.filename == _GSM8K]
+    groups = _select_cuda(training, cadence, labels, skipped)
+    if groups and set(groups) != {2}:
+        raise ValueError("PPU GSM8K training requires a two-device registration")
+    return bool(groups)
+
+
+def _select_cuda(candidates, cadence, labels, skipped):
+    policy = resolve_policy(cadence, set(labels))
     groups = defaultdict(dict)
     for suite in CI_SUITES[HWBackend.CUDA]:
         if suite in skipped:
             continue
         tests, _ = filter_tests(
-            fast,
+            candidates,
             HWBackend.CUDA,
             suite,
             policy.admit_nightly_tests,
@@ -142,14 +157,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--devices", type=int)
     args = parser.parse_args()
-    selected = select_files(
+    inputs = (
         collect_tests(discover_ci_files()),
         os.environ["CI_CADENCE"],
         os.environ["CI_LABELS"].split(),
         os.environ.get("CI_SKIPPED", "").split(),
     )
     groups = defaultdict(list)
-    for count, tests in selected.items():
+    for count, tests in select_files(*inputs).items():
         for test in tests:
             reason = _PPU_SKIPS.get(test.filename)
             if reason is None:
@@ -165,6 +180,7 @@ def main():
                 print(test.filename)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"devices={json.dumps(sorted(groups))}", file=output)
+            print(f"gsm8k={json.dumps(select_gsm8k(*inputs))}", file=output)
         return
 
     if args.devices not in groups:
