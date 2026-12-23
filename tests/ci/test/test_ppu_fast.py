@@ -385,7 +385,9 @@ def test_gsm8k_has_one_owner_on_main_prs():
     )
     assert jobs["gsm8k"]["if"] == "needs.plan.outputs.gsm8k == 'true'"
     assert jobs["gsm8k"]["uses"] == docker["training"]["uses"] == "./.github/workflows/ppu-training.yml"
-    assert set(jobs["gsm8k"]["secrets"]) == {"PPU_UT_ROOT"}
+    secret = {"PPU_UT_ROOT_AISW": "${{ secrets.PPU_UT_ROOT_AISW }}"}
+    pr = yaml.safe_load((workflows / "pr-test.yml").read_text())["jobs"]["ppu-fast"]
+    assert pr["secrets"] == jobs["gsm8k"]["secrets"] == docker["training"]["secrets"] == secret
     assert "PPU_UT_ROOT" not in str(jobs["run"])
     gate = yaml.safe_load((workflows / "ppu-training.yml").read_text())["jobs"]["image"]["if"]
     assert (
