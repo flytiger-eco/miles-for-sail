@@ -16,6 +16,12 @@ from tests.ci.ci_register import CIRegistry, HWBackend, register_cpu_ci
 register_cpu_ci(est_time=1, suite="stage-a-cpu", labels=[])
 
 _COMPACT = "tests/e2e/short/test_qwen2.5_0.5B_compact_rollout.py"
+_EXTERNAL = "tests/e2e/short/test_qwen2.5_0.5B_external_rollout.py"
+_FOUR_DEVICE_NIGHTLY = {
+    "tests/e2e/sglang_config/test_sglang_config.py",
+    "tests/e2e/sglang_config/test_sglang_config_mixed_offload.py",
+    "tests/e2e/short/test_qwen2.5_0.5B_opd_sglang.py",
+}
 _COLOCATE = "tests/e2e/short/test_qwen2.5_0.5B_fully_async_colocate.py"
 _LORA = "tests/e2e/lora/test_lora_qwen2.5_0.5B.py"
 
@@ -106,13 +112,13 @@ def test_gsm8k_path_ownership_preserves_other_registered_recipes(monkeypatch):
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     regs = ppu_fast.collect_tests(sorted(ppu_fast._GSM8K_FILES))
     labels = ["run-ci-short", "run-ci-mooncake"]
-    expected = ppu_fast._GSM8K_FILES - {_COMPACT, _LORA}
+    expected = ppu_fast._GSM8K_FILES - {_COMPACT, _LORA} - _FOUR_DEVICE_NIGHTLY
     selected = _select_gsm8k(regs, "regular", labels, [])
     assert sorted(selected) == sorted(expected)
     by_label = _select_gsm8k(regs, "regular", labels, [], path_owned=True)
     assert sorted(by_label) == sorted(expected - {ppu_fast._GSM8K})
     assert ppu_fast.training_recipe("").filename == ppu_fast._GSM8K
-    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 2, 4, 8]
+    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 2, 4, 4, 8]
     with pytest.raises(ValueError, match="Unsupported"):
         ppu_fast.training_recipe("tests/e2e/short/test_other.py")
 
@@ -125,7 +131,7 @@ def test_two_device_gsm8k_recipes_keep_registered_labels_and_cadence(monkeypatch
     assert _select_gsm8k(regs, "regular", ["run-ci-lora"], []) == [_LORA]
     for label in ["run-ci-all", "run-ci-image"]:
         selected = _select_gsm8k(regs, "regular", [label], [])
-        assert sorted(selected) == sorted(ppu_fast._GSM8K_FILES - {_COMPACT})
+        assert sorted(selected) == sorted(ppu_fast._GSM8K_FILES - {_COMPACT} - _FOUR_DEVICE_NIGHTLY)
     assert _COMPACT in _select_gsm8k(regs, "nightly", ["nightly"], [])
 
 
@@ -148,6 +154,17 @@ def test_legacy_gsm8k_uses_eight_devices_and_its_registered_labels(monkeypatch):
         assert _select_gsm8k([recipe], "regular", [label], []) == [file]
         assert not _select_gsm8k([recipe], "regular", [label], [recipe.suite])
     assert not _select_gsm8k([recipe], "regular", ["run-ci-eval"], [])
+
+
+def test_four_device_gsm8k_short_recipes_keep_their_cadence(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    files = _FOUR_DEVICE_NIGHTLY | {_EXTERNAL}
+    regs = ppu_fast.collect_tests(sorted(files))
+    assert all(ppu_fast.training_recipe(file).required_gpus == 4 for file in files)
+    assert _select_gsm8k(regs, "regular", ["run-ci-short"], []) == [_EXTERNAL]
+    assert not _select_gsm8k(regs, "regular", ["run-ci-mooncake"], [])
+    assert sorted(_select_gsm8k(regs, "nightly", ["nightly"], [])) == sorted(files)
+    assert not _select_gsm8k(regs, "nightly", ["nightly"], ["stage-c-4-gpu-h200"])
 
 
 def test_gsm8k_eval_uses_its_own_labels_and_stage(monkeypatch):
