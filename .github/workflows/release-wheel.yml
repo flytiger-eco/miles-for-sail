@@ -61,7 +61,7 @@ jobs:
     needs: pins
     uses: ./.github/workflows/wheel-smoke.yml
     with:
-      ref: ${{ needs.pins.outputs.source_sha }}
+      expected_sha: ${{ needs.pins.outputs.source_sha }}
       version: ${{ needs.pins.outputs.version }}
       sglang_wheel: ${{ needs.pins.outputs.sglang_wheel }}
 

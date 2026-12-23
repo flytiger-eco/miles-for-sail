@@ -11,8 +11,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
     inputs:
-      ref:
-        description: 'Release commit that supplied the lock. Leave empty for the triggering event.'
+      expected_sha:
+        description: 'Commit that supplied the release lock. Used only to verify the checked-out tag.'
         required: false
         type: string
         default: ''
@@ -39,10 +39,30 @@ jobs:
       WHEEL_SMOKE_TORCHTITAN: ${{ github.repository != 'flytiger-eco/miles-for-sail' }}
     steps:
       - name: Checkout miles
+        if: inputs.version == ''
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
+
+      # Release Wheel validates the version before calling this workflow. Only
+      # use the release tag as a source, never a caller-supplied branch or SHA.
+      - name: Checkout the release tag
+        if: inputs.version != ''
+        id: release
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          persist-credentials: false
+
+      - name: Verify the release lock commit before running checkout code
+        if: inputs.version != ''
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          ACTUAL_SHA: ${{ steps.release.outputs.commit }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$ACTUAL_SHA" == "$EXPECTED_SHA" ]] \
+            || { echo "::error::Release tag does not match the locked commit"; exit 1; }
 
       - name: Resolve dependency refs
         id: resolve-refs
@@ -66,6 +86,8 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: ${{ inputs.version == '' && 'auto' || 'false' }}
 
       - name: Stamp the release version and its sglang pin
         if: inputs.version != ''

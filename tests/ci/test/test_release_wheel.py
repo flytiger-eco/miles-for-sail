@@ -157,11 +157,30 @@ def test_current_approval_gate_covers_the_exact_commit_used_for_the_lock():
     assert checkout["with"]["ref"] == "refs/tags/${{ inputs.release_tag }}"
     assert checkout["with"]["persist-credentials"] is False
     assert pins["outputs"]["source_sha"] == "${{ steps.checkout.outputs.commit }}"
-    assert jobs["smoke"]["with"]["ref"] == "${{ needs.pins.outputs.source_sha }}"
-    assert SMOKE[True]["workflow_call"]["inputs"]["ref"]["default"] == ""
-    assert SMOKE["jobs"]["wheel-smoke"]["steps"][0]["with"]["ref"] == "${{ inputs.ref }}"
+    assert jobs["smoke"]["with"]["expected_sha"] == "${{ needs.pins.outputs.source_sha }}"
+    assert jobs["smoke"]["with"]["version"] == "${{ needs.pins.outputs.version }}"
+    assert "ref" not in SMOKE[True]["workflow_call"]["inputs"]
+    ordinary, release, verify, resolve = SMOKE["jobs"]["wheel-smoke"]["steps"][:4]
+    assert ordinary["if"] == "inputs.version == ''" and "ref" not in ordinary["with"]
+    assert release["if"] == verify["if"] == "inputs.version != ''"
+    assert release["with"]["ref"] == "refs/tags/v${{ inputs.version }}"
+    assert verify["env"]["EXPECTED_SHA"] == "${{ inputs.expected_sha }}"
+    assert verify["env"]["ACTUAL_SHA"] == "${{ steps.release.outputs.commit }}"
+    assert resolve["uses"] == "./.github/actions/resolve-dependency-refs"
+    uv = next(s for s in SMOKE["jobs"]["wheel-smoke"]["steps"] if s.get("name") == "Install uv")
+    assert uv["with"]["enable-cache"] == "${{ inputs.version == '' && 'auto' || 'false' }}"
     assert jobs["publish"]["environment"] == "release"
     assert jobs["publish"]["env"]["TAG"] == "${{ inputs.release_tag }}"
+
+
+@pytest.mark.parametrize(
+    "expected,actual,allowed",
+    [("a" * 40, "a" * 40, True), ("a" * 40, "b" * 40, False), ("", "", False), ("main", "main", False)],
+)
+def test_wheel_smoke_rejects_a_moved_or_missing_release_commit(tmp_path, expected, actual, allowed):
+    verify = _step(SMOKE, "wheel-smoke", "Verify the release lock commit before running checkout code")
+    result, _, _ = _run(verify, tmp_path, {"EXPECTED_SHA": expected, "ACTUAL_SHA": actual})
+    assert (result.returncode == 0) == allowed
 
 
 VALIDATE = _step(WORKFLOW, "pins", "Validate release tag")
