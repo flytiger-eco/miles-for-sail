@@ -118,7 +118,7 @@ def test_gsm8k_path_ownership_preserves_other_registered_recipes(monkeypatch):
     by_label = _select_gsm8k(regs, "regular", labels, [], path_owned=True)
     assert sorted(by_label) == sorted(expected - {ppu_fast._GSM8K})
     assert ppu_fast.training_recipe("").filename == ppu_fast._GSM8K
-    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 2, 4, 4, 8]
+    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 2, 4, 4, 8, 8, 8]
     with pytest.raises(ValueError, match="Unsupported"):
         ppu_fast.training_recipe("tests/e2e/short/test_other.py")
 
@@ -154,6 +154,19 @@ def test_legacy_gsm8k_uses_eight_devices_and_its_registered_labels(monkeypatch):
         assert _select_gsm8k([recipe], "regular", [label], []) == [file]
         assert not _select_gsm8k([recipe], "regular", [label], [recipe.suite])
     assert not _select_gsm8k([recipe], "regular", ["run-ci-eval"], [])
+
+
+def test_rpc_recipes_keep_their_store_labels_and_reservations(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    mooncake = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_ray_rpc_comm_mooncake_store.py"
+    ray = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_ray_rpc_comm_ray_store.py"
+    files = [mooncake, ray]
+    assert all(ppu_fast.training_recipe(file).required_gpus == 8 for file in files)
+    regs = ppu_fast.collect_tests(files)
+    for labels in (["run-ci-rpc-comm"], ["run-ci-short"], ["run-ci-mooncake", "run-ci-rpc-comm"]):
+        assert sorted(_select_gsm8k(regs, "regular", labels, [])) == files
+    assert _select_gsm8k(regs, "regular", ["run-ci-mooncake"], []) == [mooncake]
+    assert not _select_gsm8k(regs, "regular", ["run-ci-fully-async"], [])
 
 
 def test_four_device_gsm8k_short_recipes_keep_their_cadence(monkeypatch):
