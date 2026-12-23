@@ -3,7 +3,7 @@ name: PPU fast tests
 on:
   workflow_call:
     secrets:
-      PPU_UT_ROOT:
+      PPU_UT_ROOT_AISW:
         required: true
     inputs:
       cadence:
@@ -32,7 +32,8 @@ jobs:
        (github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))) &&
       github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    # Allow the independent image build its full timeout plus queue time. No devices are held here.
+    timeout-minutes: 210
     permissions:
       contents: read
       packages: read
@@ -87,7 +88,7 @@ jobs:
       image_tag: dev-sail
       test_file: ${{ matrix.file }}
     secrets:
-      PPU_UT_ROOT: ${{ secrets.PPU_UT_ROOT }}
+      PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}
 
   run:
     needs: plan

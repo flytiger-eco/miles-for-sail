@@ -10,7 +10,7 @@ on:
         type: string
         required: true
     secrets:
-      PPU_UT_ROOT:
+      PPU_UT_ROOT_AISW:
         required: true
   workflow_dispatch:
 
@@ -86,7 +86,7 @@ jobs:
           nproc_per_node: ${{ needs.image.outputs.devices }}
           image: ${{ needs.image.outputs.ref }}
           timeout_minutes: 60
-          extra_env: PPU_UT_ROOT=${{ secrets.PPU_UT_ROOT }}
+          extra_env: PPU_UT_ROOT=${{ secrets.PPU_UT_ROOT_AISW }}
           command: |
             set -euo pipefail
             cd "$SOURCE_DIR"
@@ -98,15 +98,17 @@ jobs:
             export MILES_SCRIPT_EXTRA_ENV_VARS='{"HF_HUB_OFFLINE":"1","SGLANG_MEMORY_SAVER_CUDA_GRAPH":"false"}'
 
             # Stage only the inputs. Keep the shared NAS path out of the test's logs.
-            mountpoint -q /mnt/wl_nas && [[ /mnt/wl_nas -ef /wl_nas ]] || { echo "Missing NAS mount"; exit 1; }
+            mountpoint -q /nas_aisw || { echo "Missing NAS mount"; exit 1; }
             # NAS tool errors can include private directories, even when the root is masked.
             nas() {
               "$@" 2>/dev/null || { echo "NAS operation failed ($1)" >&2; return 1; }
             }
             root=$(nas realpath -m "${PPU_UT_ROOT:?}")
             unset PPU_UT_ROOT
-            [[ $root == /mnt/wl_nas/* ]] || { echo "Invalid PPU_UT_ROOT"; exit 1; }
-            nas mkdir -p "$root"
+            [[ $root == /nas_aisw/* ]] || { echo "Invalid PPU_UT_ROOT"; exit 1; }
+            # A hostPath mount can be empty on a node without the shared filesystem.
+            # Never create the migrated root on such a node.
+            [[ -d $root && -r $root && -x $root ]] || { echo "NAS input directory missing or inaccessible"; exit 1; }
             work=$(mktemp -d)
             trap 'rm -rf -- "$work"' EXIT
             export MILES_SCRIPT_MODEL_DIR="$work" MILES_SCRIPT_DATA_DIR="$work"

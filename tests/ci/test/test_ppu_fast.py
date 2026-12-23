@@ -325,7 +325,9 @@ def test_pins_matching_sail_image(tmp_path, pr_number, base_hash, tag):
     plan = yaml.safe_load((root / ".github/workflows/_run-ppu-fast.yml").read_text())["jobs"]["plan"]
     step = next(step for step in plan["steps"] if step.get("id") == "image")
     output = tmp_path / "output"
-    # The first PR digest has stale inputs. Only a later publication can satisfy the planner.
+    build = yaml.safe_load((root / ".github/workflows/ppu-docker-build.yml").read_text())["jobs"]["build"]
+    assert plan["timeout-minutes"] > build["timeout-minutes"]
+    # Both tags can be stale. Retry tag and metadata errors before trusting any digest.
     stub = """
     python3() {
         case "$*" in
@@ -334,15 +336,18 @@ def test_pins_matching_sail_image(tmp_path, pr_number, base_hash, tag):
             *) command python3 "$@" ;;
         esac
     }
-    sleep() { touch "$GITHUB_OUTPUT.retried"; }
+    sleep() { echo retry >> "$GITHUB_OUTPUT.retried"; }
     docker() {
+        attempt=$(grep -c retry "$GITHUB_OUTPUT.retried" 2>/dev/null || true)
         if [[ "$5" == --raw ]]; then
             [[ "$4" == "ghcr.io/example/miles:$EXPECTED_TAG" ]] || exit 1
-            if [[ "$EXPECTED_TAG" == dev-sail || -e "$GITHUB_OUTPUT.retried" ]]; then printf fresh; else printf old; fi
+            [[ -n "$attempt" ]] || return 1
+            if [[ "$attempt" == 3 ]]; then printf fresh; else printf old; fi
         else
             [[ "$4" == ghcr.io/example/miles@sha256:* ]] || exit 1
             hash=stale
-            if [[ -e "$GITHUB_OUTPUT.retried" ]]; then hash=current; fi
+            if [[ "$attempt" == 2 ]]; then return 1; fi
+            if [[ "$attempt" == 3 ]]; then hash=current; fi
             printf '{"config":{"Labels":{"miles.image-inputs":"%s"}}}' "$hash"
         fi
     }
@@ -358,12 +363,34 @@ def test_pins_matching_sail_image(tmp_path, pr_number, base_hash, tag):
             "GITHUB_OUTPUT": str(output),
             "GITHUB_REPOSITORY": "example/miles",
             "PR_NUMBER": pr_number,
+            "GITHUB_BASE_REF": "main",
             "BASE_HASH": base_hash,
             "EXPECTED_TAG": tag,
         },
     )
     assert output.read_text().strip() == "ref=ghcr.io/example/miles@sha256:" + hashlib.sha256(b"fresh").hexdigest()
-    assert (tmp_path / "output.retried").exists() == (tag != "dev-sail")
+    assert (tmp_path / "output.retried").read_text().splitlines() == ["retry"] * 3
+
+
+def test_changed_image_inputs_on_stacked_pr_fail_before_polling(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    script = root / ".github/actions/resolve-dependency-refs/resolve-ppu-image.sh"
+    stub = """
+    python3() { echo "$*"; }
+    docker() { touch polled; return 1; }
+    export -f python3 docker
+    """
+    result = subprocess.run(
+        ["bash", "-c", stub + f'bash "{script}"'],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_REPOSITORY": "example/miles", "GITHUB_BASE_REF": "parent", "PR_NUMBER": "42"},
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 1
+    assert "Only PRs targeting main" in result.stdout
+    assert not (tmp_path / "polled").exists()
 
 
 def test_ppu_gates_same_repository_prs_and_default_branch_schedules():
@@ -413,7 +440,9 @@ def test_gsm8k_has_one_owner_on_main_prs():
     assert jobs["gsm8k"]["with"]["test_file"] == "${{ matrix.file }}"
     assert jobs["gsm8k"]["strategy"]["matrix"]["file"] == "${{ fromJSON(needs.plan.outputs.gsm8k) }}"
     assert jobs["gsm8k"]["uses"] == docker["training"]["uses"] == "./.github/workflows/ppu-training.yml"
-    assert set(jobs["gsm8k"]["secrets"]) == {"PPU_UT_ROOT"}
+    secret = {"PPU_UT_ROOT_AISW": "${{ secrets.PPU_UT_ROOT_AISW }}"}
+    pr = yaml.safe_load((workflows / "pr-test.yml").read_text())["jobs"]["ppu-fast"]
+    assert pr["secrets"] == jobs["gsm8k"]["secrets"] == docker["training"]["secrets"] == secret
     assert "PPU_UT_ROOT" not in str(jobs["run"])
     gate = yaml.safe_load((workflows / "ppu-training.yml").read_text())["jobs"]["image"]["if"]
     assert (
