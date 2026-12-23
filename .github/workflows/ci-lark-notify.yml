@@ -131,4 +131,5 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
         run: |
-          python3 .github/workflows/scripts/lark_notify.py --repo "$GITHUB_REPOSITORY" --dry-run ci-status --run-id "$RUN_ID"
+          python3 .github/workflows/scripts/lark_notify.py --repo "$GITHUB_REPOSITORY" --dry-run ci-status --run-id "$RUN_ID" \
+            --workflow-path .github/workflows/pr-test.yml

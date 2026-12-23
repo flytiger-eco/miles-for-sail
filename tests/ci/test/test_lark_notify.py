@@ -204,6 +204,7 @@ class FakeGitHub:
 def args(**overrides):
     value = {
         "run_id": 123,
+        "workflow_path": None,
         "any_event": False,
         "rerun_only": False,
         "webhook": "https://lark.invalid",
@@ -560,7 +561,23 @@ def test_downstream_schedule_preview_cannot_send_or_rerun():
     assert "environment" not in job and "secrets." not in str(job)
     command = job["steps"][-1]["run"]
     assert '--repo "$GITHUB_REPOSITORY" --dry-run ci-status --run-id "$RUN_ID"' in command
+    assert "--workflow-path .github/workflows/pr-test.yml" in command
     assert "--any-event" not in command
+
+
+def test_downstream_preview_only_reports_scheduled_pr_tests(capsys):
+    path = ".github/workflows/pr-test.yml"
+    preview = args(repo="flytiger-eco/miles-for-sail", dry_run=True, workflow_path=path)
+    sync = FakeGitHub(run(path=".github/workflows/daily-upstream-main.yml"), [job()])
+    HANDLER.cmd_ci_status(preview, sync)
+    assert sync.calls == [("run", 123)]
+    assert "skipping" in capsys.readouterr().out
+
+    failed = job()
+    nightly = FakeGitHub(run(path=path, run_attempt=2), [failed], [failed])
+    HANDLER.cmd_ci_status(preview, nightly)
+    assert not nightly.rerun_calls()
+    assert failed["html_url"] in markdown(json.loads(capsys.readouterr().out))
 
 
 def test_notifier_workflow_pins_its_identity_boundaries():

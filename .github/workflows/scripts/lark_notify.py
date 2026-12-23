@@ -524,6 +524,9 @@ def render_ci_status(
 
 def cmd_ci_status(args: argparse.Namespace, gh: GitHub) -> None:
     run = gh.run(args.run_id)
+    if args.workflow_path and run.get("path") != args.workflow_path:
+        print(f"run {args.run_id} does not belong to {args.workflow_path}, skipping")
+        return
     if run["event"] != "schedule" and not args.any_event:
         print(f"run {args.run_id} event={run['event']} is not a scheduled run; skipping")
         return
@@ -682,6 +685,7 @@ def main() -> int:
 
     p = sub.add_parser("ci-status", help="summarize a finished scheduled run")
     p.add_argument("--run-id", type=int, required=True)
+    p.add_argument("--workflow-path", help="only report runs of this workflow file")
     p.add_argument("--any-event", action="store_true", help="also report non-schedule runs")
     p.add_argument("--rerun-only", action="store_true", help="rerun a failed first attempt but post no card")
 
