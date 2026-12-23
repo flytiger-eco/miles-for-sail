@@ -39,7 +39,7 @@ Run these steps from a trusted checkout as a repository admin with GitHub CLI au
      gh secret set CI_APP_PRIVATE_KEY --repo github.com/radixark/miles --env release < "${CI_APP_PEM:?}"
    ```
 
-3. Once `main` runs the label job in `publish` and both wheel publishers in the intended environments, record `CUTOVER=$(date -u +%Y-%m-%dT%H:%M:%SZ)`. Keep that value across retries. Confirm token creation in a normal label run, a scheduled wheel publish and an approved manual wheel publish. [Environment secrets take precedence](https://docs.github.com/en/actions/reference/security/secrets) over broader copies. A name check cannot prove the PEM works. If a job fails to authenticate, restore a working PEM in that environment before continuing.
+3. Once `main` runs the label job in `publish` and both wheel publishers in `publish` after manual approval or on schedule, record `CUTOVER=$(date -u +%Y-%m-%dT%H:%M:%SZ)`. Keep that value across retries. Confirm token creation in a normal label run, a scheduled wheel publish and an approved manual wheel publish. [Environment secrets take precedence](https://docs.github.com/en/actions/reference/security/secrets) over broader copies. A name check cannot prove the PEM works. If a job fails to authenticate, restore a working PEM in that environment before continuing.
 
 4. Wait for older runs across the repository, including callers that inherited secrets. Avoid rerunning old workflow revisions during cleanup. This check requires both environment secrets and looks for pre-cutover runs in each active state. It stops at the first blocking state and reports its run count and a link to the first run when available. Recheck in Actions before removal since runs can change state during the check.
 
@@ -57,7 +57,7 @@ Run these steps from a trusted checkout as a repository admin with GitHub CLI au
 
 ## Schedule and manual runs
 
-It runs hourly and by `workflow_dispatch` (`wheels`, `force`, `te_ref`, `keep_superseded`), only in `radixark/miles`: its `check` job, which every other job needs, requires that repository, so a fork or mirror never publishes into `miles-wheels`. The `publish-sglang` and `publish` jobs run in the `publish` deployment environment on scheduled runs and in the reviewed `release` environment on manual dispatches, so a manual publish waits for a maintainer's approval once admins configure them. `docker/Dockerfile` installs the `+miles` TE triplet, so scheduled runs rebuild TE like the other sets, and an upload replaces superseded wheels unless `keep_superseded` is true. There is no self-hosted ARM64 runner, so aarch64 `int4_qat` and `te` are rebuilt by hand with the miles-wheels README commands.
+The hourly schedule and manual dispatch run only on `main` in `radixark/miles`. Manual runs wait for a maintainer in the `release` environment before entering the queue. Scheduled runs skip this step. Both call `_build-wheels.yml`, which serializes the check, build and publish jobs and uses the main-only `publish` environment for both publishers. `docker/Dockerfile` installs the `+miles` TE triplet, so scheduled runs rebuild TE like the other sets, and an upload replaces superseded wheels unless `keep_superseded` is true. There is no self-hosted ARM64 runner, so aarch64 `int4_qat` and `te` are rebuilt by hand with the miles-wheels README commands.
 
 ```bash
 # Rebuild stale TE wheels.
@@ -80,4 +80,4 @@ The `check` job summary lists each selected source commit and which architecture
 
 - **`notify-build-failure`** (GitHub-hosted) — after the check, build, and publish jobs finish, posts one failure card to the Miles CI Lark group if any failed. Scheduled and manual runs in `radixark/miles` use the existing repository secret `LARK_WEBHOOK`; the card names the failed jobs and steps and links to the run. Successful, skipped, or cancelled jobs alone do not trigger a notification.
 
-Runs are serialized across the whole workflow to prevent overlapping source snapshots from replacing newer assets. A long manual TE build can therefore delay the hourly router/int4_qat runs. A failed selected build blocks publishing for both architectures.
+The shared lock covers the full sync after approval to prevent overlapping source snapshots from replacing newer assets. A long manual TE build can therefore delay the hourly router/int4_qat runs. A failed selected build blocks publishing for both architectures.

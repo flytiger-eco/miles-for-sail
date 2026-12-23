@@ -120,10 +120,10 @@ jobs:
         run: |
           gh workflow run release-docker.yml -f version="$VERSION" -f ref="v$VERSION"
           echo "::notice::Dispatched release-docker.yml for v$VERSION"
-          # release-wheel.yml runs from the tag (this checkout), which a release line cut before it does not carry
+          # Keep the approval policy on main even when publishing a post-release from an older branch.
           if [ -f .github/workflows/release-wheel.yml ]; then
-            gh workflow run release-wheel.yml --ref "v$VERSION"
-            echo "::notice::Dispatched release-wheel.yml on v$VERSION"
+            gh workflow run release-wheel.yml --ref main -f release_tag="v$VERSION"
+            echo "::notice::Dispatched release-wheel.yml for v$VERSION"
           else
             echo "::warning::v$VERSION does not carry release-wheel.yml: it publishes no pip wheel"
           fi

@@ -2,7 +2,7 @@ name: Wheel smoke
 
 # The built wheel, installed without Megatron, must import and parse args for FSDP and torchtitan.
 # SGLang stays a source tree on PYTHONPATH until a hosted sglang-miles wheel exists.
-# release-wheel.yml, dispatched on a release tag, calls this and publishes the dist it checked.
+# release-wheel.yml passes the tag's commit from the lock lookup and publishes the dist checked here.
 
 on:
   push:
@@ -11,6 +11,11 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
     inputs:
+      ref:
+        description: 'Release commit that supplied the lock. Leave empty for the triggering event.'
+        required: false
+        type: string
+        default: ''
       version:
         description: 'Exact release version to stamp into setup.py before the build (rc and post tags share its base version)'
         required: false
@@ -36,6 +41,7 @@ jobs:
       - name: Checkout miles
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Resolve dependency refs
