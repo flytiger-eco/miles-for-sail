@@ -58,6 +58,7 @@ The CUDA 13 defaults use `lmsysorg/sglang:v0.5.22` and the stable branch `sglang
 | `rubin` | `radixark/miles:dev-rubin` | `linux/arm64` | Vera Rubin — `docker/Dockerfile.rubin` |
 | `tpu` | `radixark/miles:dev-tpu` | `linux/amd64` | TPU v7x (torch_tpu) — `docker/Dockerfile.tpu` |
 | `sail` | `radixark/miles:dev-sail` | `linux/amd64` | SAIL platform (Zhenwu-M890) — `docker/Dockerfile.sail` |
+| `ppu` | `radixark/miles:dev-ppu` | `linux/amd64` | Local PPU builds use the same Dockerfile as `sail`. |
 | `rocm724-mi35x` | `rocm/sgl-dev:miles-rocm724-mi35x` | native                       | AMD MI35x (`gfx950`, ROCm 7.2.4) — `docker/Dockerfile.rocm` |
 | `rocm10-mi35x`  | `rocm/sgl-dev:miles-rocm10-mi35x`  | native                       | AMD MI35x (`gfx950`, ROCm 10, ROCm SDK as pip wheels) — `docker/Dockerfile.rocm` |
 | `rocm10-mi35x-pr` | PR CI custom tag: `radixark/miles:pr-<number>-rocm10-mi35x` | `linux/amd64` | Same ROCm recipe; PR CI passes the full tag from `image_inputs.pr_image` as `--custom-tag` |
@@ -116,6 +117,8 @@ For other changes, [PR labels and schedules](/developer/ci/01-label) can select 
 
 The job copies cached inputs from the NAS into a temporary directory, downloads missing files from pinned snapshots and caches them without replacing existing files. It runs `tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py` directly with the Hugging Face Hub offline.
 
+The `sail` and `ppu` variants pin the same base image by digest. They follow the SGLang and Megatron-LM branches in `docker/Dockerfile.sail` by default. To reproduce a source checkout, pass `--build-arg SGLANG_COMMIT=<sha>` and `--build-arg MEGATRON_COMMIT=<sha>`. CI keeps the `sail` tags.
+
 The Zhenwu-M890 image supports Megatron training with the base image's SAIL torch 2.13. TorchTitan requires torch 2.14 or newer. To build locally from the repository root, run:
 
 ```bash
@@ -147,7 +150,7 @@ So a rerun, or a push that touches only source files, reuses the image the PR al
 | CUDA | `docker/Dockerfile`, `docker/Dockerfile.rubin`, their `.dockerignore` files, `docker/verify_transformer_engine.py`, `docker/patch/*` | `cu13`, `cu13-x86`, `cu13-aarch64`, `rubin` |
 | ROCm | `docker/Dockerfile.rocm`, its `.dockerignore` file, `docker/amd_patch/*`, `docker/amd/*` | `rocm724-mi35x`, `rocm10-mi35x`, `rocm10-mi30x`, `rocm10-mi35x-pr` |
 | TPU | `docker/Dockerfile.tpu`, its `.dockerignore` file, `docker/tpu_patch/*` | `tpu` |
-| SAIL | `docker/Dockerfile.sail`, `docker/Dockerfile.sail.dockerignore`, `docker/sail_patch/*`, `docker/patch/fla_kda_hoist_next_power_of_2.patch`, `docker/patch/tile_kernels_target.patch`, `miles/kernels/quant/int4_fake/*`, `examples/experimental/verifiers/requirements.txt` | `sail` |
+| SAIL | `docker/Dockerfile.sail`, `docker/Dockerfile.sail.dockerignore`, `docker/sail_patch/*`, `docker/install-msc.sh`, `packages/miles-gpu-delta/pyproject.toml`, `docker/patch/fla_kda_hoist_next_power_of_2.patch`, `docker/patch/tile_kernels_target.patch`, `miles/kernels/quant/int4_fake/*`, `examples/experimental/verifiers/requirements.txt` | `sail`, `ppu` |
 
 Paths and contents both enter the hash, so additions, deletions, renames, and content edits count. The `fnmatch` patterns above match nested paths too. Hardware-specific changes affect only their group; common files affect all groups. `docker/build.py` is hashed as a whole file, including every variant's pins. CUDA and Rubin share the CUDA group. Ordinary training code, test files, and docs are excluded, except the in-tree sources the SAIL image builds from (the INT4 kernel, the verifiers requirements, and the KDA and TileKernels patches); upstream repository and wheel changes remain separate polling inputs for rolling builds.
 
@@ -220,6 +223,7 @@ The table shows the builder's default Docker Hub destinations for each tag mode.
 | `rubin` | `radixark/miles:dev-rubin` (+ timestamped sibling) | `radixark/miles:latest-rubin` |
 | `tpu` | `radixark/miles:dev-tpu` + `radixark/miles:dev-tpu-<YYYYMMDDHHMM>` | `radixark/miles:latest-tpu` |
 | `sail` | `radixark/miles:dev-sail` (+ timestamped sibling) | `radixark/miles:latest-sail` |
+| `ppu` | `radixark/miles:dev-ppu` (+ timestamped sibling) | `radixark/miles:latest-ppu` |
 | `rocm724-mi35x` / `rocm10-mi35x` | `rocm/sgl-dev:miles-rocm*-mi35x` (+ timestamped sibling) | `rocm/sgl-dev:latest-rocm*-mi35x` |
 | `rocm10-mi30x` | `rocm/sgl-dev:miles-rocm10-mi30x` (+ timestamped sibling) | `rocm/sgl-dev:latest-rocm10-mi30x` |
 

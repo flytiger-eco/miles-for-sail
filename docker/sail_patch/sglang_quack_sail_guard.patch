@@ -1,0 +1,10 @@
+# QuACK runs before the CuTe DSL check in the newer DualGemm dispatcher.
+
+--- a/python/sglang/srt/layers/dual_gemm.py
++++ b/python/sglang/srt/layers/dual_gemm.py
+@@ -42,4 +42,4 @@
+     @staticmethod
+     def _use_quack_swiglu_gemm(gate_up_proj: "MergedColumnParallelLinear") -> bool:
+-        if not is_cuda():
++        if not is_cuda() or is_sail():
+             return False

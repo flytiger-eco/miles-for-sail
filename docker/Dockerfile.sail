@@ -1,13 +1,11 @@
 # doc-dev: docs/developer/ci/02-docker-build.md
-# Miles-for-SAIL image (build context: repository root). Build via
-# docker/build.py:
+# Build the Zhenwu M890 image from the repository root with --variant sail or ppu.
 #       python docker/build.py --variant sail --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
 #
-# Built on the SAIL base image with matching platform packages and sglang-miles
-# patches for dual GEMM, activation math, JIT flags and FP4 conversion.
+# Patch SGLang for dual GEMM, speculative sampling, activation math, JIT flags and FP4 conversion.
 # This torch 2.13 image supports Megatron training. TorchTitan requires torch >=2.14.
 
-ARG SAIL_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch:sdk2.2.1-2.13.0-ubuntu24.04-cuda13.0-py312-20261103
+ARG SAIL_BASE_IMAGE=pkg.flytiger-eco.com/docker_release/pytorch@sha256:6301b0696fcf1ac9e97118680841869007554d12ae985aa4b727aa87a4c65488
 FROM ${SAIL_BASE_IMAGE}
 
 # ======================================== Arguments =============================================
@@ -21,6 +19,8 @@ ARG SGLANG_COMMIT=""
 ARG MEGATRON_REPO=radixark/Megatron-LM
 ARG MEGATRON_BRANCH=miles-main
 ARG MEGATRON_COMMIT=""
+ARG TORCHTITAN_REPO=pytorch/torchtitan
+ARG TORCHTITAN_COMMIT=45e33cd413b64cb37a7840cfd3c9765d3c639ae1
 ARG SAIL_PIP_INDEX=https://pkg.flytiger-eco.com/artifactory/api/pypi/pypi_index/simple
 # Match the miles-ext-kernels submodule pinned by the Miles release lock.
 ARG MILES_EXT_KERNELS_COMMIT=34da9a8da93b5fe9c7b67d25582bbaf6ddb3653a
@@ -32,7 +32,7 @@ WORKDIR /root/
 
 ENV GIT_HTTP_LOW_SPEED_LIMIT=1024 GIT_HTTP_LOW_SPEED_TIME=60
 RUN git config --global http.version HTTP/1.1
-COPY docker/sail_patch/sglang_*.patch /tmp/sglang-patches/
+COPY docker/sail_patch/ /tmp/sglang-patches/
 
 # ======================================== Apt dependencies =============================================
 
@@ -43,53 +43,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends rsync && \
 
 # ====================================== Install sglang-miles and Megatron-LM ============================
 
-# Same source as upstream main: sgl-project/sglang sglang-miles.
-# radix_transfer_plugins ships with it. This commit already carries the initial
-# in-tree SAIL platform (upstream PR #43826: platforms/sail.py, is_sail,
-# sailify). Pins before SGLang #48942 lack the shared activation header.
-# SGLang #47588 fixes both activation math and HGCC flags. It moves the
-# inline flag filter into sail_flags.py. Only patch the older inline version.
-# DeepSeek V4.1 includes its FP4 helpers even when compiling the BF16 RoPE kernel.
+# SGLang supplies radix_transfer_plugins and the SAIL runtime detection APIs.
 RUN set -eu; \
     git init /sgl-workspace/sglang; \
     cd /sgl-workspace/sglang; \
     git remote add origin "https://github.com/${SGLANG_REPO}.git"; \
-    git fetch --depth 1 origin "${SGLANG_BRANCH}"; \
+    git fetch --depth 1 origin "${SGLANG_COMMIT:-$SGLANG_BRANCH}"; \
     git checkout --detach FETCH_HEAD; \
     if [ -n "${SGLANG_COMMIT}" ]; then \
-      git fetch --depth 1 origin "${SGLANG_COMMIT}"; \
-      git checkout --detach "${SGLANG_COMMIT}"; \
       test "$(git rev-parse HEAD)" = "${SGLANG_COMMIT}"; \
     fi; \
-    git apply /tmp/sglang-patches/sglang_dual_gemm_sail_guard.patch; \
-    jit=python/sglang/kernels/jit/utils/compile; \
-    if [ -f "$jit/loader.py" ] && [ ! -f "$jit/sail_flags.py" ]; then \
-      git apply /tmp/sglang-patches/sglang_hgcc_sail_flags.patch; \
-    fi; \
-    headers=python/sglang/kernels/jit/include/sgl_kernel; \
-    if [ -f "$headers/deepseek_v4/fp4_utils.cuh" ]; then \
-      patch=/tmp/sglang-patches/sglang_fp4_sail.patch; \
-      if ! git apply --reverse --check "$patch" 2>/dev/null; then \
-        git apply "$patch"; \
-      fi; \
-    fi; \
-    if [ -f "$headers/activation.cuh" ]; then \
-      patch=/tmp/sglang-patches/sglang_activation_sail_math.patch; \
-      if git apply --reverse --check "$patch" 2>/dev/null; then \
-        echo "SGLang already has the SAIL activation math fix"; \
-      else \
-        git apply --check "$patch"; \
-        git apply "$patch"; \
-      fi; \
-    fi
+    bash /tmp/sglang-patches/apply_sglang_patches.sh
 
 RUN set -eu; \
-    git clone --branch "${MEGATRON_BRANCH}" --single-branch --depth 1 \
-        "https://github.com/${MEGATRON_REPO}.git" /root/Megatron-LM; \
+    git init /root/Megatron-LM; \
     cd /root/Megatron-LM; \
+    git remote add origin "https://github.com/${MEGATRON_REPO}.git"; \
+    git fetch --depth 1 origin "${MEGATRON_COMMIT:-$MEGATRON_BRANCH}"; \
+    git checkout --detach FETCH_HEAD; \
     if [ -n "${MEGATRON_COMMIT}" ]; then \
-      git fetch --depth 1 origin "${MEGATRON_COMMIT}"; \
-      git checkout --detach "${MEGATRON_COMMIT}"; \
       test "$(git rev-parse HEAD)" = "${MEGATRON_COMMIT}"; \
     fi; \
     git submodule update --init --recursive
@@ -126,12 +98,12 @@ RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
         -r /tmp/miles-python-requirements.txt 'datasets>=3.6,<4.8' 'numpy<1.28' \
         'pyarrow==25.0.1' \
         'onnx==1.23.2' \
-        'blobfile==3.0.0' 'openai==2.8.0' 'python-dateutil<3' 'tokenizers==0.23.2' \
+        'blobfile==3.0.0' 'openai==2.8.0' 'python-dateutil>=2.9,<3' 'tokenizers==0.23.2' \
         'soundfile==0.13.1' 'six>=1.17.0' 'compressed-tensors==0.18.0' \
         opentelemetry-sdk opentelemetry-api opentelemetry-semantic-conventions \
-        anthropic build easydict einops fastapi gguf interegular msgspec partial-json-parser \
+        anthropic build easydict einops fastapi gguf interegular 'meteorjson>=3.13.0,<4' msgspec partial-json-parser \
         pyzmq sentencepiece setproctitle tabulate tiktoken uvloop watchfiles && \
-    python3 -c 'import einops, fastapi, msgspec, orjson, setproctitle, zmq; import radix_transfer_plugins.stashes.token_output'
+    python3 -c 'import einops, fastapi, meteorjson, msgspec, orjson, setproctitle, zmq; import radix_transfer_plugins.stashes.token_output'
 
 # Install the release-pinned FT wheel for the independent-DP training path.
 RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
@@ -199,6 +171,21 @@ RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
     pip install --index-url "$SAIL_PIP_INDEX" --constraint /tmp/sail-runtime-constraints.txt \
         git+https://github.com/NVIDIA-NeMo/Emerging-Optimizers.git@v0.3.0
 
+# Match the upstream package layout without replacing the SAIL torch build.
+RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
+    git clone "https://github.com/${TORCHTITAN_REPO}.git" /root/torchtitan && \
+    git -C /root/torchtitan checkout --detach "${TORCHTITAN_COMMIT}" && \
+    pip install --index-url https://pypi.org/simple --no-deps -e /root/torchtitan && \
+    pip install --index-url "$SAIL_PIP_INDEX" --constraint /tmp/sail-runtime-constraints.txt \
+        'spmd_types==0.3.1' 'torch_remat==0.2.2' 'torch_checkpointing==0.1.1' 'grain==0.2.18' && \
+    pip install --no-deps --index-url https://pypi.org/simple 'attn-gym==0.0.17'
+
+# The shared MSC installer uses --no-deps. Supply the prerequisites missing from the SAIL base.
+RUN --mount=type=bind,source=docker/install-msc.sh,target=/tmp/install-msc.sh \
+    python3 -m pip install --constraint /tmp/sail-runtime-constraints.txt \
+        'jmespath>=1.0.1,<2' 'lark>=1.2.2,<2' 'prettytable>=3.10,<4' 'PyYAML>=6.0.3,<7' && \
+    bash /tmp/install-msc.sh
+
 # The index re-published these sdists (and the modelopt wheel below) after
 # the release was cut; version strings are unchanged and the digests were
 # re-verified against the current artifacts.
@@ -256,8 +243,8 @@ RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
 # ====================================== Install main package ============================================
 
 COPY . /root/miles
-# The dashboard plugin is installed only when the source tree carries it.
-RUN pip install --no-build-isolation --no-deps -e /root/miles && \
+# Install the source plugins without pulling NVIDIA runtime packages into the SAIL image.
+RUN pip install --no-build-isolation --no-deps -e /root/miles -e /root/miles/packages/miles-gpu-delta && \
     if [ -d /root/miles/packages/miles-dashboard ]; then \
         pip install --no-build-isolation --no-deps -e /root/miles/packages/miles-dashboard; \
     fi
@@ -265,7 +252,7 @@ RUN pip install --no-build-isolation --no-deps -e /root/miles && \
 # CI resolver, recipe tokenizer, Tinker gateway client, and the
 # Workplace example's argument parser.
 RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
-    python3 -m pip install --index-url "$SAIL_PIP_INDEX" 'uv==0.13.9' 'deepseek-recipe==0.2.0' 'tinker==0.36.0' 'typed-argument-parser==1.12.0' && \
+    python3 -m pip install --index-url "$SAIL_PIP_INDEX" 'uv==0.13.9' 'deepseek-recipe==0.2.0' 'tinker==0.39.2' 'typed-argument-parser==1.12.0' && \
     uv --version && \
     python3 -c 'from tinker.types.topk_logprobs import MASK_LOGPROB; from tap import Tap'
 
@@ -342,6 +329,10 @@ ENV PIP_FIND_LINKS=/opt/miles-verifiers-wheels
 
 COPY docker/install-kube-tools.sh /tmp/install-kube-tools.sh
 RUN bash /tmp/install-kube-tools.sh "${TARGETARCH}" && rm -f /tmp/install-kube-tools.sh
+
+RUN --mount=type=bind,source=docker/install_checkpoint_upload.py,target=/tmp/install_checkpoint_upload.py \
+    --mount=type=bind,source=setup.py,target=/tmp/setup.py \
+    PIP_INDEX_URL=https://pypi.org/simple python3 /tmp/install_checkpoint_upload.py /tmp/setup.py
 
 # ==================== Image smoke check ====================
 # The image must import its OpenTelemetry SDK as built: a mismatched api/sdk

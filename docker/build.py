@@ -102,6 +102,9 @@ VARIANTS = {
     },
 }
 
+# Local PPU builds share the recipe used by the existing SAIL CI and release tags.
+VARIANTS["ppu"] = {**VARIANTS["sail"], "tag_postfix": "-ppu"}
+
 # PR images live with Miles' CUDA/TPU PR tags; rolling ROCm tags keep their
 # existing repository and native-platform behavior. The PR tag carries its own
 # suffix (image_inputs.pr_image), so this variant adds none.
@@ -212,6 +215,7 @@ class Variant(str, Enum):
     rubin = "rubin"
     tpu = "tpu"
     sail = "sail"
+    ppu = "ppu"
     rocm724_mi35x = "rocm724-mi35x"
     rocm10_mi35x = "rocm10-mi35x"
     rocm10_mi35x_pr = "rocm10-mi35x-pr"
