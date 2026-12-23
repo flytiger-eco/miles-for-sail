@@ -45,11 +45,15 @@ _GSM8K = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py"
 _GSM8K_FILES = {
     _GSM8K,
     "tests/e2e/lora/test_lora_qwen2.5_0.5B.py",
+    "tests/e2e/sglang_config/test_sglang_config.py",
+    "tests/e2e/sglang_config/test_sglang_config_mixed_offload.py",
     "tests/e2e/short/test_qwen2.5_0.5B_compact_rollout.py",
+    "tests/e2e/short/test_qwen2.5_0.5B_external_rollout.py",
     "tests/e2e/short/test_qwen2.5_0.5B_fully_async_colocate.py",
     "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_legacy_api.py",
     "tests/e2e/short/test_qwen2.5_0.5B_fully_async_eval.py",
     "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_async_short.py",
+    "tests/e2e/short/test_qwen2.5_0.5B_opd_sglang.py",
 }
 
 
