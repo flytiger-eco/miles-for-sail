@@ -1,0 +1,42 @@
+# SGLang 1.0.1 moved the E2M1 helpers into quantization/fp4.cuh.
+# Use the software conversion for SAIL in both headers and keep FP8 unchanged.
+
+--- a/python/sglang/kernels/jit/include/sgl_kernel/deepseek_v4/fp4_utils.cuh
++++ b/python/sglang/kernels/jit/include/sgl_kernel/deepseek_v4/fp4_utils.cuh
+@@ -7,5 +7,5 @@
+ #include <sgl_kernel/quantization/fp4.cuh>
+
+-#ifndef USE_ROCM
++#if !defined(USE_ROCM) && !defined(USE_SAIL)
+ #include <cuda_fp4.h>
+ #endif
+@@ -53,5 +53,5 @@
+ SGL_DEVICE fp32x2_t fake_quant_compressed_kv_x2(fp32x2_t x, float scale) {
+   const fp32x2_t scaled{__fdiv_rn(x.x, scale) + 0.0f, __fdiv_rn(x.y, scale) + 0.0f};
+-#ifdef USE_ROCM
++#if defined(USE_ROCM) || defined(USE_SAIL)
+   const fp32x2_t grid{e2m1_value(e2m1_code(scaled.x)), e2m1_value(e2m1_code(scaled.y))};
+ #else
+--- a/python/sglang/kernels/jit/include/sgl_kernel/quantization/fp4.cuh
++++ b/python/sglang/kernels/jit/include/sgl_kernel/quantization/fp4.cuh
+@@ -6,5 +6,5 @@
+ #include <sgl_kernel/quantization/fp8.cuh>
+
+-#ifndef USE_ROCM
++#if !defined(USE_ROCM) && !defined(USE_SAIL)
+ #include <cuda_fp4.h>
+ #endif
+@@ -20,5 +20,5 @@
+ /// `6 * 2^-126`, the amax floor `fp4_fake_quant.fake_quant_fp4` clamps to.
+ constexpr float kAmaxFloor = 6.0f * 1.1754943508222875e-38f;
+-#ifdef USE_ROCM
++#if defined(USE_ROCM) || defined(USE_SAIL)
+ /// \brief `cvt.rn.satfinite.e2m1x2.f32` for one value, in software: RNE onto the
+ /// e2m1 grid {0, .5, 1, 1.5, 2, 3, 4, 6}, saturated at 6, sign kept (also for -0).
+@@ -60,5 +60,5 @@
+ SGL_DEVICE fp32x2_t fake_quant_x2(fp32x2_t x, float scale, float inv_scale) {
+   const fp32x2_t scaled{__fmaf_rn(x.x, inv_scale, 0.0f), __fmaf_rn(x.y, inv_scale, 0.0f)};
+-#ifdef USE_ROCM
++#if defined(USE_ROCM) || defined(USE_SAIL)
+   const fp32x2_t grid{e2m1_value(e2m1_code(scaled.x)), e2m1_value(e2m1_code(scaled.y))};
+ #else
