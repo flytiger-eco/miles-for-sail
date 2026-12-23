@@ -131,6 +131,14 @@ def test_invalid_input_stops_before_registry_access(promote, tmp_path, inputs):
     assert not (tmp_path / "calls").exists()
 
 
+def test_previews_cannot_replace_pending_promotions_of_the_same_version():
+    # A source tag must never split real promotions targeting the same version.
+    assert WORKFLOW["concurrency"] == {
+        "group": "${{ inputs.dry_run && 'sail-preview' || 'sail-prerelease' }}-${{ inputs.prerelease_version }}",
+        "cancel-in-progress": False,
+    }
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_preview_uses_read_access_and_never_publishes(promote, tmp_path, existing):
     jobs = WORKFLOW["jobs"]
