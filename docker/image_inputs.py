@@ -62,8 +62,8 @@ INPUT_GLOBS_BY_HARDWARE = {
     ),
     "sail": (
         "docker/install-msc.sh",
-        "docker/Dockerfile.sail",
-        "docker/Dockerfile.sail.dockerignore",
+        "docker/Dockerfile.ppu",
+        "docker/Dockerfile.ppu.dockerignore",
         "docker/sail_patch/*",
         "packages/miles-gpu-delta/pyproject.toml",
         "docker/patch/fla_kda_hoist_next_power_of_2.patch",

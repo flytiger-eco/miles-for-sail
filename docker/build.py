@@ -54,7 +54,7 @@ VARIANTS = {
     "sail": {
         "platforms": ["linux/amd64"],
         "tag_postfix": "-sail",
-        "dockerfile": "docker/Dockerfile.sail",
+        "dockerfile": "docker/Dockerfile.ppu",
         "build_args": {},
     },
     "rocm724-mi35x": {

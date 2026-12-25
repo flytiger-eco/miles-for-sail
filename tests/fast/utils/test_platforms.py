@@ -27,22 +27,19 @@ def test_sail_is_probed_behind_the_cuda_default(monkeypatch):
     assert type(platforms._select_platform()) is platforms.Platform
 
 
-@pytest.mark.parametrize(
-    "has_device_node,cuda_available,device_name,expected",
-    [
-        pytest.param(True, True, "ZW-M890P", True, id="sail"),
-        pytest.param(False, True, "ZW-M890P", False, id="missing-device-node"),
-        pytest.param(True, False, "ZW-M890P", False, id="cuda-unavailable"),
-        pytest.param(True, True, "NVIDIA H200", False, id="missing-zw-name"),
-    ],
-)
-def test_is_sail_probes_the_device_node_and_zw_device_name(
-    monkeypatch, has_device_node, cuda_available, device_name, expected
-):
-    monkeypatch.setattr(platforms.os.path, "exists", lambda p: has_device_node and p == "/dev/alixpu")
-    monkeypatch.setattr(platforms.torch.cuda, "is_available", lambda: cuda_available)
-    monkeypatch.setattr(platforms.torch.cuda, "get_device_name", lambda: device_name)
-    assert platforms._is_sail() is expected
+def test_is_sail_probes_the_device_node_without_initializing_cuda(monkeypatch):
+    """_select_platform() runs at import, in CPU-only processes too, so a torch.cuda call in the probe would take a
+    context on device 0 of every one of them."""
+
+    def refuse():
+        raise AssertionError("the probe must not touch torch.cuda")
+
+    monkeypatch.setattr(platforms.torch.cuda, "is_available", refuse)
+    monkeypatch.setattr(platforms.torch.cuda, "get_device_name", refuse)
+    monkeypatch.setattr(platforms.os.path, "exists", lambda p: p == "/dev/alixpu")
+    assert platforms._is_sail() is True
+    monkeypatch.setattr(platforms.os.path, "exists", lambda p: False)
+    assert platforms._is_sail() is False
 
 
 def test_a_dynamic_helper_runs_eager_where_the_platform_compiles_static_shapes_only(monkeypatch):
