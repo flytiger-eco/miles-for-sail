@@ -2,7 +2,7 @@ name: Wheel smoke
 
 # The built wheel, installed without Megatron, must import and parse args for FSDP and torchtitan.
 # SGLang stays a source tree on PYTHONPATH until a hosted sglang-miles wheel exists.
-# release-wheel.yml, dispatched on a release tag, calls this and publishes the dist it checked.
+# release-wheel.yml passes the tag's commit from the lock lookup and publishes the dist checked here.
 
 on:
   push:
@@ -11,6 +11,11 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_call:
     inputs:
+      expected_sha:
+        description: 'Commit that supplied the release lock. Used only to verify the checked-out tag.'
+        required: false
+        type: string
+        default: ''
       version:
         description: 'Exact release version to stamp into setup.py before the build (rc and post tags share its base version)'
         required: false
@@ -34,7 +39,30 @@ jobs:
       WHEEL_SMOKE_TORCHTITAN: ${{ github.repository != 'flytiger-eco/miles-for-sail' }}
     steps:
       - name: Checkout miles
+        if: inputs.version == ''
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Release Wheel validates the version before calling this workflow. Only
+      # use the release tag as a source, never a caller-supplied branch or SHA.
+      - name: Checkout the release tag
+        if: inputs.version != ''
+        id: release
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v${{ inputs.version }}
+          persist-credentials: false
+
+      - name: Verify the release lock commit before running checkout code
+        if: inputs.version != ''
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          ACTUAL_SHA: ${{ steps.release.outputs.commit }}
+        run: |
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$ACTUAL_SHA" == "$EXPECTED_SHA" ]] \
+            || { echo "::error::Release tag does not match the locked commit"; exit 1; }
 
       - name: Resolve dependency refs
         id: resolve-refs
@@ -48,6 +76,7 @@ jobs:
           repository: sgl-project/sglang
           ref: ${{ steps.resolve-refs.outputs.ci_sglang_pr }}
           path: sglang
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -57,6 +86,8 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: ${{ inputs.version == '' && 'auto' || 'false' }}
 
       - name: Stamp the release version and its sglang pin
         if: inputs.version != ''

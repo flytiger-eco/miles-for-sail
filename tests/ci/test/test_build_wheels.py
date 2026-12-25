@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[3]
 # the week's history release check reads, as `date -u +%Gw%V` names it
 _YEAR, _WEEK, _ = datetime.datetime.now(datetime.timezone.utc).isocalendar()
 SGLANG_RELEASE = f"sglang-miles-{_YEAR}w{_WEEK:02d}"
-WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/build-wheels.yml").read_text())
+ENTRYPOINT = yaml.safe_load((ROOT / ".github/workflows/build-wheels.yml").read_text())
+WORKFLOW = yaml.safe_load((ROOT / ENTRYPOINT["jobs"]["sync"]["uses"]).read_text())
 # The check job reads its release tags from the Dockerfile.
 WHEELS_TAG_X86 = re.search(r"^ARG WHEELS_TAG_X86=(\S+)$", (ROOT / "docker/Dockerfile").read_text(), re.M).group(1)
 SOURCES = {
@@ -326,8 +327,32 @@ def test_sglang_publish_uploads_into_the_history_release(tmp_path, arch, build_a
     assert upload["args"] == ["upload", "--cuda", "130", "--arch", build_arch, "--history-release", SGLANG_RELEASE]
 
 
+def test_manual_approval_cannot_hold_the_hourly_wheel_lock():
+    approve = ENTRYPOINT["jobs"]["approve"]
+    sync = ENTRYPOINT["jobs"]["sync"]
+    assert "concurrency" not in ENTRYPOINT and "concurrency" not in approve
+    assert approve["environment"] == "release"
+    assert "github.event_name == 'workflow_dispatch'" in approve["if"]
+    assert sync["needs"] == "approve"
+    assert "!cancelled()" in sync["if"]
+    assert "(github.event_name == 'schedule' || needs.approve.result == 'success')" in sync["if"]
+    for job in [approve, sync, WORKFLOW["jobs"]["check"]]:
+        assert "github.repository == 'radixark/miles'" in job["if"]
+        assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert WORKFLOW["concurrency"] == {"group": "build-wheels", "cancel-in-progress": False}
+    assert set(WORKFLOW[True]) == {"workflow_call"}
+    assert (
+        set(sync["with"])
+        == set(ENTRYPOINT[True]["workflow_dispatch"]["inputs"])
+        == set(WORKFLOW[True]["workflow_call"]["inputs"])
+    )
+    assert sync["secrets"] == {"LARK_WEBHOOK": "${{ secrets.LARK_WEBHOOK }}"}
+    assert sync["permissions"] == {"contents": "read", "actions": "read"}
+
+
 @pytest.mark.parametrize("job", ["publish", "publish-sglang"])
 def test_wheels_publish_scopes_the_ci_app_token(job):
+    assert WORKFLOW["jobs"][job]["environment"] == "publish"
     token = next(
         step["with"]
         for step in WORKFLOW["jobs"][job]["steps"]

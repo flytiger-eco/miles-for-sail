@@ -1,63 +1,80 @@
 # doc-dev: docs/developer/ci/04-release.md
 name: Release Wheel
-# Runs on a release tag: release-tag.yml dispatches it there (--ref v<version>), so the workflow, the code
-# it builds and the lock it reads are all the tag's. Builds the miles wheel with the tag's exact version
-# and a pin on the sglang-miles wheel the release was tested with, runs the wheel smoke on it, and
-# uploads the sdist and wheel to the v<version> GitHub release (a draft when the tag had none). Once
-# that release is public, the pip index on radixark/miles-wheels lists them within the hour.
+# Run the workflow on main so the current approval gate covers older release branches.
+# Smoke-test the tag's commit with its exact version and locked sglang-miles wheel.
+# Upload the checked dist to the v<version> release, creating a draft if needed.
+# The radixark/miles-wheels index lists the dist within an hour of publication.
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Source tag (vX.Y.Z, vX.Y.ZrcN or vX.Y.Z.postN)'
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 # one run per tag: two would each create a draft release
 concurrency:
-  group: release-wheel-${{ github.ref }}
+  group: release-wheel-${{ inputs.release_tag }}
   cancel-in-progress: false
 
 jobs:
   # what the release build stamps: the tag's version, and the published wheel of the sglang-miles commit
   # the release was tested with (release-lock.json)
   pins:
-    if: github.repository == 'radixark/miles'
+    if: github.repository == 'radixark/miles' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      version: ${{ steps.pins.outputs.version }}
+      version: ${{ steps.validate.outputs.version }}
+      source_sha: ${{ steps.checkout.outputs.commit }}
       sglang_wheel: ${{ steps.pins.outputs.sglang_wheel }}
     steps:
+      - name: Validate release tag
+        id: validate
+        shell: bash
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+|\.post[0-9]+)?$ ]] \
+            || { echo "::error::Invalid release tag"; exit 1; }
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        id: checkout
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
+          persist-credentials: false
       - id: pins
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" == v* ]] \
-            || { echo "::error::dispatch this on a release tag (--ref v<version>), not on $GITHUB_REF_NAME"; exit 1; }
           SGLANG_COMMIT=$(python3 -c 'import json; print(json.load(open("release-lock.json"))["sglang_commit"])')
           SGLANG_WHEEL=$(python3 .github/scripts/release/sglang_wheel_version.py "$SGLANG_COMMIT")
           echo "sglang-miles ${SGLANG_COMMIT} -> sglang==${SGLANG_WHEEL}"
-          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           echo "sglang_wheel=${SGLANG_WHEEL}" >> "$GITHUB_OUTPUT"
 
   smoke:
     needs: pins
     uses: ./.github/workflows/wheel-smoke.yml
     with:
+      expected_sha: ${{ needs.pins.outputs.source_sha }}
       version: ${{ needs.pins.outputs.version }}
       sglang_wheel: ${{ needs.pins.outputs.sglang_wheel }}
 
   publish:
     needs: [pins, smoke]
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 10
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.pins.outputs.version }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.release_tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@v4

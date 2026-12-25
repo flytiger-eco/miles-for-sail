@@ -19,7 +19,7 @@ ARCHES = ("x86_64", "aarch64")
 
 
 def _pythons() -> list[str]:
-    workflow = Path(__file__).parents[2] / "workflows" / "build-wheels.yml"
+    workflow = Path(__file__).parents[2] / "workflows" / "_build-wheels.yml"
     return json.loads(re.search(r"SGLANG_PYTHONS: '(.*)'", workflow.read_text()).group(1))
 
 

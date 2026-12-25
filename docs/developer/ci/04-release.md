@@ -121,7 +121,7 @@ The release jobs (`release-tag`, `release-branch-cut`, `release-wheel` publish, 
 
 ## 6. Verify the published wheel
 
-`release-wheel.yml` runs on the tag itself, so the workflow, the code it builds and the lock it reads are all the tag's; a release line whose branch was cut before the workflow existed (v0.2.x) publishes no wheel, and the tag workflow only warns there. It builds the pure-Python wheel and sdist with the tag's exact version stamped into `setup.py` (so an rc or post release is its own version) and a dependency on the published `sglang` wheel of the `sglang_commit` in `release-lock.json`, runs the wheel smoke on them (`wheel-smoke.yml`), checks that the wheel resolves together with that `sglang` wheel, and uploads both to the `v${EXACT_VERSION}` GitHub release. When the tag has no release yet, it creates a draft with empty notes (a prerelease for an rc) and never publishes it: write the notes there and publish it as usual. The wheel is public only once the release is, and the pip index on radixark/miles-wheels lists it within the hour after that. Check that the release carries `miles-${EXACT_VERSION}-py3-none-any.whl` and, once it is published, that the index lists it:
+`release-tag.yml` dispatches `release-wheel.yml` on `main` so the current approval policy covers post-releases from older branches. It passes the exact source tag. The workflow reads the lock at that tag. Before building, wheel smoke checks out the version tag and rejects a change in its commit. Release builds disable the uv cache. The tag workflow skips wheel dispatch for release lines that predate wheel support (v0.2.x). It builds the pure-Python wheel and sdist with the tag's exact version stamped into `setup.py` (so an rc or post release is its own version) and a dependency on the published `sglang` wheel of the `sglang_commit` in `release-lock.json`, runs the wheel smoke on them (`wheel-smoke.yml`), checks that the wheel resolves together with that `sglang` wheel, and uploads both to the `v${EXACT_VERSION}` GitHub release. When the tag has no release yet, it creates a draft with empty notes (a prerelease for an rc) and never publishes it: write the notes there and publish it as usual. The wheel is public only once the release is, and the pip index on radixark/miles-wheels lists it within the hour after that. Check that the release carries `miles-${EXACT_VERSION}-py3-none-any.whl` and, once it is published, that the index lists it:
 
 ```bash
 gh release view "v${EXACT_VERSION}" --json assets --jq '.assets[].name'
@@ -134,10 +134,10 @@ If `build-wheels.yml` has not published that `sglang` wheel for every Python and
 gh workflow run build-wheels.yml -f wheels=sglang -f sglang_ref="$(jq -r .sglang_commit release-lock.json)"
 ```
 
-A published file is never replaced, since installs pin its hash, so a retry only adds what is missing. Only the tag workflow dispatches it; after a manually pushed tag, or to retry, dispatch it on the tag, which is its only input:
+A published file is never replaced, since installs pin its hash, so a retry only adds what is missing. For a manually pushed tag or a retry, dispatch the current workflow on `main` with the source tag. Running an older workflow from a tag can bypass the current approval policy.
 
 ```bash
-gh workflow run release-wheel.yml --ref "v${EXACT_VERSION}"
+gh workflow run release-wheel.yml --ref main -f release_tag="v${EXACT_VERSION}"
 ```
 
 ## Zhenwu-M890 prerelease images in miles-for-sail
