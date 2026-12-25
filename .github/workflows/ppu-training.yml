@@ -63,7 +63,7 @@ jobs:
         id: resolve
         shell: bash
         env:
-          TAG: ${{ inputs.image_tag || 'dev-sail' }}
+          TAG: ${{ inputs.image_tag || 'dev-ppu' }}
         run: bash .github/actions/resolve-dependency-refs/resolve-ppu-image.sh "$TAG"
 
   train:

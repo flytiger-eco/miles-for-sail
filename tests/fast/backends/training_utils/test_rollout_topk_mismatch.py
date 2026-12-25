@@ -26,10 +26,10 @@ def single_rank(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _args(log_probs_chunk_size: int = -1, legacy: bool = False) -> Namespace:
+def _args(log_probs_chunk_size: int = -1) -> Namespace:
     return Namespace(
         train_backend="fsdp",
-        backend=Namespace(bf16=legacy, fp16=False, legacy_qwen3_precision_alignment=legacy),
+        backend=Namespace(bf16=False, fp16=False),
         true_on_policy_mode=True,
         log_probs_chunk_size=log_probs_chunk_size,
         use_sampling_support_replay=False,
@@ -67,17 +67,16 @@ def _sampler_candidates(logits: torch.Tensor, k: int = K) -> tuple[np.ndarray, n
 
 
 def _check(
-    logits: torch.Tensor, ids: np.ndarray, logps: np.ndarray, log_probs_chunk_size: int = -1, legacy: bool = False
+    logits: torch.Tensor, ids: np.ndarray, logps: np.ndarray, log_probs_chunk_size: int = -1
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    result = get_rollout_topk_mismatch(logits, args=_args(log_probs_chunk_size, legacy), batch=_batch(ids, logps))
+    result = get_rollout_topk_mismatch(logits, args=_args(log_probs_chunk_size), batch=_batch(ids, logps))
     (abs_diff,), (set_mismatch,) = result["topk_logprob_abs_diff"], result["topk_set_mismatch"]
     return abs_diff, set_mismatch
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_matching_candidates_give_zero(legacy: bool) -> None:
-    logits = _logits().bfloat16() if legacy else _logits()
-    abs_diff, set_mismatch = _check(logits, *_sampler_candidates(logits.float()), legacy=legacy)
+def test_matching_candidates_give_zero() -> None:
+    logits = _logits()
+    abs_diff, set_mismatch = _check(logits, *_sampler_candidates(logits))
     assert abs_diff.tolist() == [0.0] * RESPONSE_LEN
     assert set_mismatch.tolist() == [0.0] * RESPONSE_LEN
 

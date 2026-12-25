@@ -99,18 +99,50 @@ def test_gsm8k_path_ownership_preserves_other_registered_recipes(monkeypatch):
     by_label = ppu_fast.select_gsm8k(regs, "regular", labels, [], path_owned=True)
     assert sorted(by_label) == sorted(ppu_fast._GSM8K_FILES - {ppu_fast._GSM8K})
     assert ppu_fast.training_recipe("").filename == ppu_fast._GSM8K
-    for file in selected:
-        assert ppu_fast.training_recipe(file).required_gpus == 2
+    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 4, 8]
     with pytest.raises(ValueError, match="Unsupported"):
         ppu_fast.training_recipe("tests/e2e/short/test_other.py")
 
 
-def test_gsm8k_accepts_only_the_enabled_two_device_recipe(monkeypatch):
+@pytest.mark.parametrize("cron", ci_policy.SCHEDULE_POLICIES)
+def test_all_gsm8k_files_follow_stage_exclusions(cron, monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    files = sorted(ppu_fast._GSM8K_FILES)
+    regs = ppu_fast.collect_tests(files)
+    policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
+    selected = ppu_fast.select_gsm8k(regs, policy.cadence, policy.raw_labels, policy.skipped_stages)
+    assert sorted(selected) == ([] if cron == "0 15 * * 0" else files)
+
+
+def test_legacy_gsm8k_uses_eight_devices_and_its_registered_labels(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    file = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_legacy_api.py"
+    recipe = ppu_fast.training_recipe(file)
+    assert recipe.required_gpus == 8
+    for label in ["run-ci-short", "run-ci-mooncake"]:
+        assert ppu_fast.select_gsm8k([recipe], "regular", [label], []) == [file]
+        assert not ppu_fast.select_gsm8k([recipe], "regular", [label], [recipe.suite])
+    assert not ppu_fast.select_gsm8k([recipe], "regular", ["run-ci-eval"], [])
+
+
+def test_gsm8k_eval_uses_its_own_labels_and_stage(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    regs = ppu_fast.collect_tests(sorted(ppu_fast._GSM8K_FILES))
+    filename = "tests/e2e/short/test_qwen2.5_0.5B_fully_async_eval.py"
+    recipe = ppu_fast.training_recipe(filename)
+    assert recipe.required_gpus == 4
+    for label in ["run-ci-fully-async", "run-ci-eval"]:
+        assert ppu_fast.select_gsm8k(regs, "regular", [label], []) == [filename]
+        assert not ppu_fast.select_gsm8k(regs, "regular", [label], [recipe.suite])
+    assert filename not in ppu_fast.select_gsm8k(regs, "regular", ["run-ci-mooncake"], [])
+
+
+def test_gsm8k_requires_an_enabled_registration(monkeypatch):
     other = _test("tests/e2e/short/test_other.py", ["short"], devices=2)
     disabled = _test(ppu_fast._GSM8K, ["short"], devices=2, disabled="paused")
     assert not ppu_fast.select_gsm8k([other, disabled], "regular", ["run-ci-all"], [])
-    with pytest.raises(ValueError, match="two-device"):
-        monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: [disabled])
+    monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: [disabled])
+    with pytest.raises(ValueError, match="one enabled"):
         ppu_fast.training_recipe(ppu_fast._GSM8K)
 
 
@@ -258,8 +290,8 @@ def test_ppu_baseline_precedes_all_tags(tmp_path, workflow, job, step_id):
                 **os.environ,
                 "GITHUB_REPOSITORY": repo,
                 "GITHUB_OUTPUT": str(output),
-                "TAG": "pr-42-sail",
-                "IMAGE": f"ghcr.io/{repo}:dev-sail",
+                "TAG": "pr-42-ppu",
+                "IMAGE": f"ghcr.io/{repo}:dev-ppu",
                 "PR_NUMBER": "42",
                 "EXPECTED": f"ghcr.io/{repo}@{digest}",
                 "INSPECT_STATUS": str(status),
@@ -305,11 +337,39 @@ def test_cpu_baseline_is_downstream_only_and_respects_overrides(tmp_path):
     assert resolve() == {"ci_sglang_pr": "release-s", "ci_megatron_pr": "release-m"}
 
 
+@pytest.mark.parametrize("tag", ["dev-ppu", "dev-ppu-202612140656", "pr-42-ppu", "dev-sail", "pr-42-sail"])
+def test_explicit_image_tag_without_baseline(tmp_path, tag):
+    script = Path(__file__).resolve().parents[3] / ".github/actions/resolve-dependency-refs/resolve-ppu-image.sh"
+    output = tmp_path / "output"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'docker() { echo "$4" > inspected; printf image; }; export -f docker; bash "$1" "$2"',
+            "test",
+            str(script),
+            tag,
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_REPOSITORY": "example/miles", "GITHUB_OUTPUT": str(output)},
+        timeout=5,
+    )
+    inspected = tmp_path / "inspected"
+    if tag.endswith("-sail"):
+        assert result.returncode != 0
+        assert not inspected.exists()
+        assert not output.exists()
+    else:
+        assert result.returncode == 0
+        assert inspected.read_text().strip() == f"ghcr.io/example/miles:{tag}"
+        assert output.read_text().strip() == "ref=ghcr.io/example/miles@sha256:" + hashlib.sha256(b"image").hexdigest()
+
+
 @pytest.mark.parametrize(
     "pr_number,base_hash,tag",
-    [("42", "current", "dev-sail"), ("42", "base", "pr-42-sail"), ("", "base", "dev-sail")],
+    [("42", "current", "dev-ppu"), ("42", "base", "pr-42-ppu"), ("", "base", "dev-ppu")],
 )
-def test_pins_matching_sail_image(tmp_path, pr_number, base_hash, tag):
+def test_pins_matching_ppu_image(tmp_path, pr_number, base_hash, tag):
     root = Path(__file__).resolve().parents[3]
     plan = yaml.safe_load((root / ".github/workflows/_run-ppu-fast.yml").read_text())["jobs"]["plan"]
     step = next(step for step in plan["steps"] if step.get("id") == "image")
@@ -429,6 +489,9 @@ def test_gsm8k_has_one_owner_on_main_prs():
     assert jobs["gsm8k"]["with"]["test_file"] == "${{ matrix.file }}"
     assert jobs["gsm8k"]["strategy"]["matrix"]["file"] == "${{ fromJSON(needs.plan.outputs.gsm8k) }}"
     assert jobs["gsm8k"]["uses"] == docker["training"]["uses"] == "./.github/workflows/ppu-training.yml"
+    assert jobs["gsm8k"]["with"]["image_tag"] == "dev-ppu"
+    assert "pr-{0}-ppu" in docker["training"]["with"]["image_tag"]
+    assert "--variant ppu" in docker["build"]["steps"][-1]["run"]
     secret = {"PPU_UT_ROOT_AISW": "${{ secrets.PPU_UT_ROOT_AISW }}"}
     pr = yaml.safe_load((workflows / "pr-test.yml").read_text())["jobs"]["ppu-fast"]
     assert pr["secrets"] == jobs["gsm8k"]["secrets"] == docker["training"]["secrets"] == secret

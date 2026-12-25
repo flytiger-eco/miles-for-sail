@@ -15,6 +15,7 @@ from miles.backends.training_utils.metrics import train_token_reporter
 from miles.backends.training_utils.parallel import get_parallel_state, set_parallel_state
 from miles.backends.training_utils.torch_native.actor import TorchNativeTrainRayActor
 from miles.backends.training_utils.torch_native.step_runner import LinearStepRunner, StepMetrics
+from miles.platforms import current_platform
 from miles.utils.audit_utils.config_snapshot.dumper import ConfigSnapshotDumper
 from miles.utils.audit_utils.config_snapshot.enabled import SNAPSHOT_TESTING_ENABLED
 from miles.utils.context_utils import with_defer
@@ -218,13 +219,7 @@ class FSDPTrainRayActor(TorchNativeTrainRayActor):
                 f"[Rank {dist.get_rank()}] Applied triton attention patch to {n} layer(s) of {checkpoint_path}"
             )
 
-        if self.args.backend.legacy_qwen3_precision_alignment:
-            # Load the optional SGLang kernels only when legacy alignment is enabled.
-            from miles.backends.fsdp_utils.models.qwen3_legacy import apply_legacy_qwen3_precision_alignment
-
-            apply_legacy_qwen3_precision_alignment(model)
-        else:
-            self.arch_adapter.patch_model(model, self.args)
+        self.arch_adapter.patch_model(model, self.args)
         self.hub_kernels.bind(model)
         if keep_fp32_master:
             model = apply_fp32_master(model, self.precision_policy.sync_dtype_resolver)
@@ -297,10 +292,10 @@ class FSDPTrainRayActor(TorchNativeTrainRayActor):
 
         # Rank 0: move with weights, others: allocate empty tensors on device
         if dist.get_rank() == 0:
-            model = model.to(device=torch.cuda.current_device(), non_blocking=True)
+            model = model.to(device=current_platform.current_device(), non_blocking=True)
         else:
             # to_empty creates tensors on device without initializing memory
-            model = model.to_empty(device=torch.cuda.current_device())
+            model = model.to_empty(device=current_platform.current_device())
 
         is_cpu_offload = cpu_offload is not None
         options = StateDictOptions(full_state_dict=True, cpu_offload=is_cpu_offload, broadcast_from_rank0=True)
@@ -314,7 +309,7 @@ class FSDPTrainRayActor(TorchNativeTrainRayActor):
         if is_cpu_offload:
             model.to("cpu", non_blocking=True)
             for buf in model.buffers():
-                buf.data = buf.data.to(torch.cuda.current_device())
+                buf.data = buf.data.to(current_platform.current_device())
 
         return model
 
@@ -329,16 +324,16 @@ class FSDPTrainRayActor(TorchNativeTrainRayActor):
 
         if not self.optimizer_cpu_offload:
             self.model.cpu()
-            torch.cuda.empty_cache()
+            torch.accelerator.empty_cache()
             dist.barrier(group=get_gloo_group())
         self.ref_model.eval()
         try:
             yield
         finally:
-            torch.cuda.empty_cache()
+            torch.accelerator.empty_cache()
             dist.barrier(group=get_gloo_group())
             if not self.optimizer_cpu_offload:
-                self.model.cuda()
+                self.model.to(current_platform.current_device())
                 dist.barrier(group=get_gloo_group())
 
     def _logprob_forward(self, model: torch.nn.Module, batch: dict) -> torch.Tensor:
@@ -495,14 +490,7 @@ def apply_fsdp2(model, mesh=None, cpu_offload=False, *, args, param_dtype=None, 
 
     # fully_shard each layer first, then the root model
     for module in modules:
-        if args.backend.legacy_qwen3_precision_alignment and not isinstance(module, torch.nn.Embedding):
-            # RoPE cos/sin are shared FP32 inputs to these BF16 decoder layers.
-            policy = MixedPrecisionPolicy(
-                param_dtype=param_dtype, reduce_dtype=reduce_dtype, cast_forward_inputs=False
-            )
-            fully_shard(module, **{**fsdp_kwargs, "mp_policy": policy})
-        else:
-            fully_shard(module, **fsdp_kwargs)
+        fully_shard(module, **fsdp_kwargs)
     fully_shard(model, **fsdp_kwargs)
 
     return model

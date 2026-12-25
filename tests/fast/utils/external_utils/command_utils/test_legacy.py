@@ -1,4 +1,7 @@
 import dataclasses
+import os
+import shlex
+import subprocess
 from pathlib import Path
 from typing import Literal
 
@@ -19,12 +22,73 @@ class _RecordingBackend:
         self.calls.append(kwargs)
 
 
+def _ray_start_environments_on_workers(fan_out_command: str, tmp_path: Path) -> list[str]:
+    """Run the ssh fan-out with `ssh` replaced by a local shell, and return what each worker's `ray start` saw."""
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    recorded_environments = tmp_path / "ray_start_environments"
+    stubs = {
+        # Like ssh, hand the command to a shell that does not have the launcher's environment.
+        "ssh": '#!/bin/bash\nexec env -u RAY_AUTH_MODE -u RAY_AUTH_TOKEN_PATH bash -c "${@: -1}"\n',
+        "ray": (
+            "#!/bin/bash\n"
+            f'if [ "$1" = start ]; then echo "mode=$RAY_AUTH_MODE path=$RAY_AUTH_TOKEN_PATH" >> {shlex.quote(str(recorded_environments))}; fi\n'
+        ),
+        "pkill": "#!/bin/bash\nexit 0\n",
+    }
+    for name, script in stubs.items():
+        stub = stub_dir / name
+        stub.write_text(script)
+        stub.chmod(0o755)
+    subprocess.run(
+        ["bash", "-c", fan_out_command], check=True, env={**os.environ, "PATH": f"{stub_dir}:{os.environ['PATH']}"}
+    )
+    return recorded_environments.read_text().splitlines()
+
+
 class TestExecuteTrainConfig:
+    def test_implicit_config_honors_ray_launch_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        backend = _RecordingBackend()
+        monkeypatch.setattr(legacy, "_create_ray_backend", lambda config: backend)
+        monkeypatch.setenv("MILES_SCRIPT_GRACEFUL_RAY_STOP", "1")
+        monkeypatch.setenv("MILES_SCRIPT_EXTRA_ENV_VARS", '{"SGLANG_MEMORY_SAVER_CUDA_GRAPH":"false"}')
+        monkeypatch.setenv("MILES_SCRIPT_CLUSTER_BACKEND", "kubernetes")
+
+        legacy.execute_train("--ci-test", 8, "qwen2.5-0.5B", extra_env_vars={"CALLER": "kept"})
+
+        call = backend.calls[0]
+        config = call["config"]
+        assert isinstance(config, CurrentExecuteTrainConfig)
+        assert config.cluster_backend is ClusterBackend.RAY
+        assert config.graceful_ray_stop is True
+        extra_env_vars = call["extra_env_vars"]
+        assert isinstance(extra_env_vars, dict)
+        assert base_backend.resolve_extra_env_vars(extra_env_vars, config) == {
+            "SGLANG_MEMORY_SAVER_CUDA_GRAPH": "false",
+            "CALLER": "kept",
+        }
+
+    def test_implicit_config_keeps_v1_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        backend = _RecordingBackend()
+        monkeypatch.setattr(legacy, "_create_ray_backend", lambda config: backend)
+        monkeypatch.delenv("MILES_SCRIPT_GRACEFUL_RAY_STOP", raising=False)
+        monkeypatch.delenv("MILES_SCRIPT_EXTRA_ENV_VARS", raising=False)
+        monkeypatch.setenv("SLURM_JOB_NUM_NODES", "3")
+
+        legacy.execute_train("--ci-test", 8, "qwen2.5-0.5B")
+
+        config = backend.calls[0]["config"]
+        assert isinstance(config, CurrentExecuteTrainConfig)
+        assert config.graceful_ray_stop is False
+        assert config.extra_env_vars == ""
+        assert config.num_nodes == 3
+
     @pytest.mark.parametrize("external_mooncake", [False, True])
     def test_positional_v1_config_is_converted_before_launch(
         self, monkeypatch: pytest.MonkeyPatch, external_mooncake: bool
     ) -> None:
         """The v1 positional field order and values must reach the current backend unchanged."""
+        monkeypatch.setenv("MILES_SCRIPT_EXTRA_ENV_VARS", "MY_VAR=from_env")
         config = legacy.ExecuteTrainConfig(True, 4, "MY_VAR=value", "/output", external_mooncake=external_mooncake)
         backend = _RecordingBackend()
         current_configs: list[CurrentExecuteTrainConfig] = []
@@ -192,6 +256,35 @@ class TestLegacyFreeFunctions:
 
         assert len(shell_commands) == 1
         assert "ray start --address=10.0.0.1:6379 --num-gpus 8" in shell_commands[0]
+
+    def test_ssh_start_ray_workers_hands_the_ray_token_settings_to_every_worker(
+        self, command_boundaries: tuple[list[str], list[str]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """ssh does not carry the environment over, and a worker without the token settings cannot join the head."""
+        shell_commands, _ = command_boundaries
+        token_path = "/shared dir/ray $token"
+        monkeypatch.setenv("RAY_AUTH_MODE", "token")
+        monkeypatch.setenv("RAY_AUTH_TOKEN_PATH", token_path)
+        monkeypatch.delenv("RAY_AUTH_TOKEN", raising=False)
+        hostfile = tmp_path / "hostfile"
+        hostfile.write_text("10.0.0.1 slots=8\n10.0.0.2 slots=8\n")
+
+        legacy.ssh_start_ray_workers("10.0.0.1", 8, hostfile=str(hostfile))
+
+        assert _ray_start_environments_on_workers(shell_commands[0], tmp_path) == [f"mode=token path={token_path}"]
+
+    def test_ssh_start_ray_workers_refuses_to_put_the_ray_token_on_a_command_line(
+        self, command_boundaries: tuple[list[str], list[str]], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A token given as a value could only reach the workers inside the ssh command, which the launcher logs."""
+        shell_commands, _ = command_boundaries
+        monkeypatch.setenv("RAY_AUTH_MODE", "token")
+        monkeypatch.setenv("RAY_AUTH_TOKEN", "s3cret")
+
+        with pytest.raises(ValueError, match="RAY_AUTH_TOKEN_PATH"):
+            legacy.ssh_start_ray_workers("10.0.0.1", 8)
+
+        assert shell_commands == []
 
     def test_hf_download_dataset_reaches_the_host_shell(self, command_boundaries: tuple[list[str], list[str]]) -> None:
         """The v1 dataset helper must download into a directory named after the dataset."""

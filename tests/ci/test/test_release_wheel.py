@@ -1,4 +1,4 @@
-"""release-wheel.yml publishes exactly the tagged version, once, and marks an rc as a prerelease."""
+"""Docker and wheel releases use the exact version tag. Wheels publish once and mark an rc as a prerelease."""
 
 import os
 import subprocess
@@ -67,7 +67,7 @@ DISPATCH = _step(
 
 
 @pytest.mark.parametrize("carried", [True, False], ids=["tag-carries-the-workflow", "older-release-line"])
-def test_the_wheel_build_is_dispatched_on_the_tag_only_when_the_tag_carries_it(tmp_path, carried):
+def test_the_current_workflow_builds_the_tag_only_when_it_carries_wheel_support(tmp_path, carried):
     if carried:
         (tmp_path / ".github/workflows").mkdir(parents=True)
         (tmp_path / ".github/workflows/release-wheel.yml").touch()
@@ -75,7 +75,7 @@ def test_the_wheel_build_is_dispatched_on_the_tag_only_when_the_tag_carries_it(t
     result, _, log = _run(DISPATCH, tmp_path, {"VERSION": "0.3.0"})
     assert result.returncode == 0, result.stderr
     assert log[0] == "workflow run release-docker.yml -f version=0.3.0 -f ref=v0.3.0"
-    assert log[1:] == (["workflow run release-wheel.yml --ref v0.3.0"] if carried else [])
+    assert log[1:] == (["workflow run release-wheel.yml --ref main -f release_tag=v0.3.0"] if carried else [])
     assert ("publishes no pip wheel" in result.stdout) == (not carried)
 
 
@@ -84,6 +84,44 @@ def test_a_failed_wheel_dispatch_fails_the_tag_workflow(tmp_path):
     (tmp_path / ".github/workflows/release-wheel.yml").touch()
     _fake_gh(tmp_path, "sys.exit('release-wheel.yml' in args)")
     assert _run(DISPATCH, tmp_path, {"VERSION": "0.3.0"})[0].returncode == 1
+
+
+# --- the release tag in release-docker.yml -------------------------------------------------------------
+
+DOCKER = yaml.safe_load((ROOT / ".github/workflows/release-docker.yml").read_text())
+DOCKER_RESOLVE = _step(DOCKER, "build-and-publish", "Resolve version and ref")
+
+
+@pytest.mark.parametrize(
+    "event,inputs,version",
+    [
+        ("workflow_dispatch", {"INPUT_VERSION": "0.3.0", "INPUT_REF": "v0.3.0"}, "0.3.0"),
+        ("workflow_dispatch", {"INPUT_VERSION": "0.3.0rc1", "INPUT_REF": ""}, "0.3.0rc1"),
+        ("push", {"GITHUB_REF_NAME": "v0.3.0.post2"}, "0.3.0.post2"),
+    ],
+)
+def test_docker_release_checks_out_the_exact_tag(tmp_path, event, inputs, version):
+    result, outputs, _ = _run(DOCKER_RESOLVE, tmp_path, {"GITHUB_EVENT_NAME": event, **inputs})
+    assert result.returncode == 0, result.stderr
+    assert outputs == {"version": version, "ref": f"refs/tags/v{version}"}
+    steps = DOCKER["jobs"]["build-and-publish"]["steps"]
+    checkout = next(step["with"] for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+    assert checkout["ref"] == "${{ steps.resolve.outputs.ref }}"
+    assert checkout["persist-credentials"] is False
+
+
+@pytest.mark.parametrize(
+    "event,inputs",
+    [
+        ("workflow_dispatch", {"INPUT_VERSION": "0.3.0", "INPUT_REF": "v0.3.1"}),
+        ("workflow_dispatch", {"INPUT_VERSION": "0.3.0\n0.3.1", "INPUT_REF": ""}),
+        ("push", {"GITHUB_REF_NAME": "v0.3.0-dev"}),
+    ],
+)
+def test_docker_release_rejects_mismatched_or_invalid_tags(tmp_path, event, inputs):
+    result, outputs, _ = _run(DOCKER_RESOLVE, tmp_path, {"GITHUB_EVENT_NAME": event, **inputs})
+    assert result.returncode == 1
+    assert outputs == {}
 
 
 # --- the version and the sglang wheel a release stamps ---------------------------------------------------
@@ -99,20 +137,67 @@ def _tagged_tree(tmp_path):
     script.write_text(f"import sys\nassert sys.argv[1:] == ['abc123']\nprint('{SGLANG_WHEEL}')\n")
 
 
-def test_the_version_is_the_tag_and_the_sglang_wheel_is_the_locked_commit(tmp_path):
-    _tagged_tree(tmp_path)
-    result, outputs, _ = _run(PINS, tmp_path, {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v0.3.0rc1"})
-    assert result.returncode == 0, result.stderr
-    assert outputs == {"version": "0.3.0rc1", "sglang_wheel": SGLANG_WHEEL}
+def test_upstream_release_jobs_use_the_documented_approval_environments():
+    cherry_pick = yaml.safe_load((ROOT / ".github/workflows/bot-cherry-pick.yml").read_text())["jobs"]["cherry-pick"]
+    docker = yaml.safe_load((ROOT / ".github/workflows/docker-build.yml").read_text())["jobs"]["build-and-push"]
+    for job in (cherry_pick, docker):
+        assert "github.repository == 'radixark/miles'" in job["if"]
+    assert cherry_pick["environment"] == "release"
+    assert docker["environment"] == "${{ github.event_name == 'workflow_dispatch' && 'release' || 'publish' }}"
+
+
+def test_current_approval_gate_covers_the_exact_commit_used_for_the_lock():
+    jobs = WORKFLOW["jobs"]
+    pins = jobs["pins"]
+    assert pins["if"] == "github.repository == 'radixark/miles' && github.ref == 'refs/heads/main'"
+    assert WORKFLOW[True]["workflow_dispatch"]["inputs"]["release_tag"]["required"] is True
+    assert WORKFLOW["concurrency"]["group"] == "release-wheel-${{ inputs.release_tag }}"
+    validate, checkout, _ = pins["steps"]
+    assert validate["env"]["TAG"] == "${{ inputs.release_tag }}"
+    assert checkout["with"]["ref"] == "refs/tags/${{ inputs.release_tag }}"
+    assert checkout["with"]["persist-credentials"] is False
+    assert pins["outputs"]["source_sha"] == "${{ steps.checkout.outputs.commit }}"
+    assert jobs["smoke"]["with"]["expected_sha"] == "${{ needs.pins.outputs.source_sha }}"
+    assert jobs["smoke"]["with"]["version"] == "${{ needs.pins.outputs.version }}"
+    assert "ref" not in SMOKE[True]["workflow_call"]["inputs"]
+    ordinary, release, verify, resolve = SMOKE["jobs"]["wheel-smoke"]["steps"][:4]
+    assert ordinary["if"] == "inputs.version == ''" and "ref" not in ordinary["with"]
+    assert release["if"] == verify["if"] == "inputs.version != ''"
+    assert release["with"]["ref"] == "refs/tags/v${{ inputs.version }}"
+    assert verify["env"]["EXPECTED_SHA"] == "${{ inputs.expected_sha }}"
+    assert verify["env"]["ACTUAL_SHA"] == "${{ steps.release.outputs.commit }}"
+    assert resolve["uses"] == "./.github/actions/resolve-dependency-refs"
+    uv = next(s for s in SMOKE["jobs"]["wheel-smoke"]["steps"] if s.get("name") == "Install uv")
+    assert uv["with"]["enable-cache"] == "${{ inputs.version == '' && 'auto' || 'false' }}"
+    assert jobs["publish"]["environment"] == "release"
+    assert jobs["publish"]["env"]["TAG"] == "${{ inputs.release_tag }}"
 
 
 @pytest.mark.parametrize(
-    "ref_type,ref_name", [("branch", "main"), ("branch", "v0.3.0"), ("tag", "sglang-miles-2026w46")]
+    "expected,actual,allowed",
+    [("a" * 40, "a" * 40, True), ("a" * 40, "b" * 40, False), ("", "", False), ("main", "main", False)],
 )
-def test_a_dispatch_off_a_release_tag_is_refused(tmp_path, ref_type, ref_name):
+def test_wheel_smoke_rejects_a_moved_or_missing_release_commit(tmp_path, expected, actual, allowed):
+    verify = _step(SMOKE, "wheel-smoke", "Verify the release lock commit before running checkout code")
+    result, _, _ = _run(verify, tmp_path, {"EXPECTED_SHA": expected, "ACTUAL_SHA": actual})
+    assert (result.returncode == 0) == allowed
+
+
+VALIDATE = _step(WORKFLOW, "pins", "Validate release tag")
+
+
+@pytest.mark.parametrize("version", ["0.3.0", "0.3.0rc1", "0.3.0.post1"])
+def test_the_version_is_the_tag_and_the_sglang_wheel_is_the_locked_commit(tmp_path, version):
     _tagged_tree(tmp_path)
-    result, outputs, _ = _run(PINS, tmp_path, {"GITHUB_REF_TYPE": ref_type, "GITHUB_REF_NAME": ref_name})
-    assert result.returncode == 1 and "dispatch this on a release tag" in result.stdout
+    result, outputs, _ = _run(VALIDATE + PINS, tmp_path, {"TAG": f"v{version}"})
+    assert result.returncode == 0, result.stderr
+    assert outputs == {"version": version, "sglang_wheel": SGLANG_WHEEL}
+
+
+@pytest.mark.parametrize("tag", ["main", "0.3.0", "refs/tags/v0.3.0", "v0.3.0-dev", "v0.3.0\n0.3.1"])
+def test_a_dispatch_without_a_release_tag_is_refused(tmp_path, tag):
+    result, outputs, _ = _run(VALIDATE, tmp_path, {"TAG": tag})
+    assert result.returncode == 1 and "Invalid release tag" in result.stdout
     assert outputs == {}
 
 

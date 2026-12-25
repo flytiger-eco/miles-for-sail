@@ -33,11 +33,14 @@ COMMON_INPUT_GLOBS = (
     "docker/build.py",
     "docker/image_inputs.py",
     "docker/install-kube-tools.sh",
+    "docker/install_checkpoint_upload.py",
     "requirements.txt",
+    "setup.py",
 )
 
 INPUT_GLOBS_BY_HARDWARE = {
     "cuda": (
+        "docker/install-msc.sh",
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
         "docker/Dockerfile.rubin",
@@ -46,6 +49,7 @@ INPUT_GLOBS_BY_HARDWARE = {
         "docker/patch/*",
     ),
     "rocm": (
+        "docker/install-msc.sh",
         "docker/Dockerfile.rocm",
         "docker/Dockerfile.rocm.dockerignore",
         "docker/amd_patch/*",
@@ -56,10 +60,12 @@ INPUT_GLOBS_BY_HARDWARE = {
         "docker/Dockerfile.tpu.dockerignore",
         "docker/tpu_patch/*",
     ),
-    "sail": (
-        "docker/Dockerfile.sail",
-        "docker/Dockerfile.sail.dockerignore",
+    "ppu": (
+        "docker/install-msc.sh",
+        "docker/Dockerfile.ppu",
+        "docker/Dockerfile.ppu.dockerignore",
         "docker/sail_patch/*",
+        "packages/miles-gpu-delta/pyproject.toml",
         "docker/patch/fla_kda_hoist_next_power_of_2.patch",
         "docker/patch/tile_kernels_target.patch",
         "miles/kernels/quant/int4_fake/*",
@@ -71,7 +77,7 @@ HARDWARE_BY_VARIANT = {
     **dict.fromkeys(("cu13", "cu13-x86", "cu13-aarch64", "rubin"), "cuda"),
     **dict.fromkeys(("rocm724-mi35x", "rocm10-mi35x", "rocm10-mi30x", "rocm10-mi35x-pr"), "rocm"),
     "tpu": "tpu",
-    "sail": "sail",
+    "ppu": "ppu",
 }
 
 LABEL_KEY = "miles.image-inputs"

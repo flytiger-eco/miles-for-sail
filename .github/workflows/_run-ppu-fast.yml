@@ -64,7 +64,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Pin the SAIL image once for all shards
+      - name: Pin the PPU image once for all shards
         if: steps.plan.outputs.devices != '[]'
         id: image
         env:
@@ -85,7 +85,7 @@ jobs:
       packages: read
     uses: ./.github/workflows/ppu-training.yml
     with:
-      image_tag: dev-sail
+      image_tag: dev-ppu
       test_file: ${{ matrix.file }}
     secrets:
       PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}

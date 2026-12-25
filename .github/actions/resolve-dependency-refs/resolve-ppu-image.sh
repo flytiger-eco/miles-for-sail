@@ -13,20 +13,24 @@ if [[ "$GITHUB_REPOSITORY" == flytiger-eco/miles-for-sail && -f "$baseline" ]]; 
     docker buildx imagetools inspect "$ref" --raw >/dev/null
     echo "::notice::Using the #72 CI baseline. This run does not validate a newly built image."
 elif [[ -n "$tag" ]]; then
+    if [[ "$tag" != *-ppu && ! "$tag" =~ ^dev-ppu-[0-9]{12}$ ]]; then
+        echo "::error::Expected a PPU image tag such as dev-ppu, dev-ppu-YYYYMMDDHHMM or pr-<number>-ppu."
+        exit 1
+    fi
     digest=$(docker buildx imagetools inspect "$repo:$tag" --raw | sha256sum | cut -d' ' -f1)
     ref="$repo@sha256:$digest"
 else
     # Only the fast suite chooses between the development and PR images.
-    current=$(python3 docker/image_inputs.py --variant sail --rev HEAD)
-    tag=dev-sail
+    current=$(python3 docker/image_inputs.py --variant ppu --rev HEAD)
+    tag=dev-ppu
     if [[ -n "${PR_NUMBER:-}" ]]; then
-        base=$(python3 docker/image_inputs.py --variant sail --rev HEAD^1)
+        base=$(python3 docker/image_inputs.py --variant ppu --rev HEAD^1)
         if [[ "$base" != "$current" ]]; then
             if [[ "${GITHUB_BASE_REF:-}" != main ]]; then
-                echo "::error::Only PRs targeting main publish SAIL images. Retarget before testing changed image inputs."
+                echo "::error::Only PRs targeting main publish PPU images. Retarget before testing changed image inputs."
                 exit 1
             fi
-            tag="pr-${PR_NUMBER}-sail"
+            tag="pr-${PR_NUMBER}-ppu"
         fi
     fi
     # Either tag can be stale while the independent build publishes. Inspect by
