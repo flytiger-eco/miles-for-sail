@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-baseline=$(dirname "$0")/sail-ci.json
+baseline=$(dirname "$0")/ppu-ci.json
 tag=${1:-}
 
 if [[ "$GITHUB_REPOSITORY" == flytiger-eco/miles-for-sail && -f "$baseline" ]]; then
