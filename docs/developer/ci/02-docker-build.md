@@ -12,7 +12,7 @@ GPU CI runs inside `radixark/miles`. This doc maps which Dockerfiles exist, the 
 | `docker/Dockerfile`      | `radixark/miles` (CUDA)  | `docker-build.yml`, `release-docker.yml` |
 | `docker/Dockerfile.rubin` | Vera Rubin (aarch64/SM107) | `docker-build.yml` (`rubin` manual variant) |
 | `docker/Dockerfile.tpu` | TPU v7x through torch_tpu (x86_64) | `docker-build.yml` (`tpu` variant, rolling `dev-tpu`) |
-| `docker/Dockerfile.ppu` | PPU platform (Zhenwu-M890, x86_64) | [Zhenwu-M890 image CI](#zhenwu-m890-image-ci) builds on PRs targeting `main` and pushes to `main`. |
+| `docker/Dockerfile.ppu` | PPU platform (Zhenwu-M890, x86_64) | [Zhenwu-M890 image CI](#zhenwu-m890-image-ci) builds on PRs targeting `main`, pushes to `main` and [manual release validation](#manual-ppu-release-validation). |
 | `docker/Dockerfile.rocm` | AMD ROCm (MI35x, MI30x) | `docker-build.yml` (`rocm*-mi35x`, `rocm10-mi30x` variants) |
 | `docker/Dockerfile.cu12` | Deprecated CUDA 12.9 (x86_64), unmaintained | Manual builds only |
 
@@ -110,7 +110,7 @@ Once all CI changes have merged and the first `dev-ppu` image is available, remo
 
 Fast PPU tests use `dev-ppu` on scheduled runs and on PRs whose PPU input hash matches the base. When a PR into `main` changes that hash, the planner selects `pr-<number>-ppu`. For both tags it waits for the digest whose `miles.image-inputs` label matches the checkout. PRs into other branches cannot build changed image inputs and fail before polling. All shards share one image digest pinned before device allocation.
 
-For eligible same-repository PRs into `main`, including PRs retargeted to `main`, `ppu-docker-build.yml` calls `ppu-training.yml` when the training workflow, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-PPU training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-ppu` digest.
+For eligible same-repository PRs into `main`, including PRs retargeted to `main`, `ppu-docker-build.yml` calls `_run-ppu-training.yml` when the training workflow, Qwen2.5 test, model definition or SAIL patches change. When a build is required, two-PPU training waits for it to succeed and resolves the PR image by digest. Test-only PRs and manual runs on `main` use the `dev-ppu` digest.
 
 For other changes, [PR labels and schedules](/developer/ci/01-label) can select the same two-device GSM8K workflow. Both workflows use `.github/scripts/ppu/gsm8k-paths.sh` to check the PR diff. When the Docker workflow handles synchronous training, PR Test skips its copy even if the build fails. Other registered recipes in [`_GSM8K_FILES`](https://github.com/flytiger-eco/miles-for-sail/blob/main/tests/ci/ppu_fast.py) use the same staged data and their own registered device counts. Label and schedule runs use the shared baseline during the rollout and `dev-ppu` afterward.
 
@@ -123,6 +123,18 @@ The Zhenwu-M890 image supports Megatron training with the base image's SAIL torc
 ```bash
 python docker/build.py --variant ppu --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
 ```
+
+### Manual PPU release validation
+
+In [PPU GSM8K training](https://github.com/flytiger-eco/miles-for-sail/actions/workflows/ppu-training.yml), choose **Run workflow** and select the `v0.2.1` branch. The equivalent CLI command is
+
+```bash
+gh workflow run ppu-training.yml --repo flytiger-eco/miles-for-sail --ref v0.2.1
+```
+
+The build reads `.github/scripts/ppu/release-lock.json`, a copy of the [upstream v0.2.1 lock](https://github.com/radixark/miles/blob/cacb3cc0c2837ad42cfec4e327e8d39a51050b24/release-lock.json) scoped to this workflow. It checks the release branch and both dependency commits, then builds `docker/Dockerfile.ppu` with the locked SGLang and Megatron-LM revisions. Each attempt publishes a unique GHCR tag.
+
+This run bypasses the rollout baseline. The training job verifies the exact digest returned by the build before requesting two PPUs for Qwen2.5-0.5B-Instruct on GSM8K. The run summary records the immutable image reference. A failed build or an unavailable digest stops the run before device allocation.
 
 ## PR build check (in `pr-test.yml`)
 
