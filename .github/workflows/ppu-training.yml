@@ -1,89 +1,97 @@
-name: PPU GSM8K training
+name: PR 108 PPU unit tests
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
-  packages: read
+
+env:
+  CI_CADENCE: release
+  CI_LABELS: ''
+  CI_SKIPPED: ''
+  TEST_SHA: 'c660ff01f515af0fce376187705cc6923c741984'
+  IMAGE: 'ghcr.io/flytiger-eco/miles-for-sail@sha256:634b242c7258d4be64ac064d29161020df8c540070aab56e943d74f0d42217d4'
 
 jobs:
-  build:
-    if: github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/v0.2.1'
+  plan:
+    if: >-
+      github.repository == 'flytiger-eco/miles-for-sail' &&
+      github.ref == 'refs/heads/ci/pr108-ppu-ut-51757309435' &&
+      github.actor == 'kkodoo' && github.triggering_actor == 'kkodoo'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 10
     permissions:
       contents: read
-      packages: write
+      packages: read
     outputs:
-      digest: ${{ steps.publish.outputs.digest }}
+      devices: ${{ steps.plan.outputs.devices }}
+      image: ${{ steps.image.outputs.ref }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ env.TEST_SHA }}
           persist-credentials: false
-
-      - name: Validate the PPU release lock
-        id: lock
-        shell: bash
-        run: |
-          jq -esr --arg branch "release/$GITHUB_REF_NAME" '
-            select(length == 1) | .[0] |
-            select(.release_branch == $branch and
-                   .sglang_repo == "sgl-project/sglang" and .megatron_repo == "radixark/Megatron-LM" and
-                   (.sglang_commit | test("^[0-9a-f]{40}\\z")) and
-                   (.megatron_commit | test("^[0-9a-f]{40}\\z"))) |
-            "sglang=\(.sglang_commit)\nmegatron=\(.megatron_commit)"
-          ' .github/scripts/ppu/release-lock.json >> "$GITHUB_OUTPUT" || {
-            echo "::error::Expected a matching PPU release lock with two full commit SHAs"
-            exit 1
-          }
-
-      - name: Compute the PPU image input label
-        id: inputs
-        shell: bash
-        run: |
-          hash=$(python3 docker/image_inputs.py --variant ppu --rev HEAD)
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
-
-      - uses: ./.github/actions/setup-ppu-build
+      - uses: actions/setup-python@v5
         with:
-          registry_username: ${{ secrets.BASE_REGISTRY_USERNAME }}
-          registry_password: ${{ secrets.BASE_REGISTRY_PASSWORD }}
-
+          python-version: '3.12'
+      - name: Select every eligible fast PPU unit test at release cadence
+        id: plan
+        run: |
+          test "$(git rev-parse HEAD)" = "$TEST_SHA"
+          python -m tests.ci.ppu_fast
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - name: Verify the immutable build from run 51757309435
+        id: image
+        shell: bash
+        run: |
+          docker buildx imagetools inspect "$IMAGE" --raw >/dev/null
+          echo "ref=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "Testing $TEST_SHA with $IMAGE" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build and publish the locked Zhenwu-M890 image
-        id: publish
-        uses: docker/build-push-action@v6
+  run:
+    needs: plan
+    if: needs.plan.outputs.devices != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        devices: ${{ fromJSON(needs.plan.outputs.devices) }}
+    runs-on: k8s-runner-group-cpu-flytiger
+    container: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          context: .
-          file: docker/Dockerfile.ppu
-          platforms: linux/amd64
-          push: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}-ppu
-          build-args: |
-            SGLANG_COMMIT=${{ steps.lock.outputs.sglang }}
-            MEGATRON_COMMIT=${{ steps.lock.outputs.megatron }}
-          labels: |
-            miles.image-inputs=${{ steps.inputs.outputs.hash }}
-            org.opencontainers.image.revision=${{ github.sha }}
-
-  train:
-    needs: build
-    uses: ./.github/workflows/_run-ppu-training.yml
-    with:
-      release_digest: ${{ needs.build.outputs.digest }}
-    secrets:
-      PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}
-
-  main:
-    if: github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/_run-ppu-training.yml
-    with:
-      image_tag: dev-ppu
-    secrets:
-      PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}
+          ref: ${{ env.TEST_SHA }}
+          persist-credentials: false
+      - name: Run selected fast files on ${{ matrix.devices }} PPU(s)
+        uses: flytiger-eco/shared-workflows/cluster-task@66338b3ca51e5042e46be4a0de1d9a5528eeb7ae
+        with:
+          namespace: ppu-sched
+          node_selector: board-type=ZW-M890P
+          nnodes: 0
+          nproc_per_node: ${{ matrix.devices }}
+          image: ${{ needs.plan.outputs.image }}
+          timeout_minutes: 135
+          extra_env: CI_CADENCE=${{ env.CI_CADENCE }},CI_LABELS=${{ env.CI_LABELS }},CI_SKIPPED=${{ env.CI_SKIPPED }}
+          command: |
+            set -euo pipefail
+            cd "$SOURCE_DIR"
+            export PYTHONPATH="$PWD:$PWD/packages/miles-dashboard:$PWD/3rdparty/miles-ext-kernels:${PYTHONPATH:-}"
+            export no_proxy="127.0.0.1,localhost,${POD_IP},${no_proxy:-${NO_PROXY:-}}"
+            export NO_PROXY="$no_proxy"
+            echo "Testing ${{ env.TEST_SHA }} on ${{ matrix.devices }} PPU(s)"
+            usage=$(ppu-smi --query-ppu=index,memory.used,utilization.ppu --format=csv,noheader,nounits)
+            echo "$usage"
+            pids=$(ppu-smi --query-compute-apps=pid --format=csv,noheader,nounits)
+            if [[ -n $pids ]] || ! awk -F ', *' -v n="${{ matrix.devices }}" '
+              NF != 3 || $2 !~ /^[0-9]+$/ || $2 > 16 || $3 != "0" {bad=1}
+              END {exit (bad || NR < n)}' <<< "$usage"; then
+              echo "Could not verify an idle PPU allocation"
+              exit 1
+            fi
+            python3 -u -m tests.ci.ppu_fast --devices ${{ matrix.devices }}
