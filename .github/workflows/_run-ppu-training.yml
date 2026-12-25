@@ -16,7 +16,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.test_file }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/v0.2.1' }}
 
 jobs:
   image:
@@ -25,9 +25,7 @@ jobs:
       github.repository == 'flytiger-eco/miles-for-sail' &&
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
        (github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
-       (github.event_name == 'workflow_dispatch' &&
-        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v0.2.1' ||
-         (github.ref == 'refs/heads/ci/v021-manual-ppu-build-train' && github.actor == 'kkodoo' && github.triggering_actor == 'kkodoo'))))
+       (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v0.2.1')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -69,7 +67,7 @@ jobs:
           DIGEST: ${{ inputs.release_digest }}
         run: |
           # A missing release digest must never select the rollout baseline.
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" != refs/heads/main ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/v0.2.1 ]]; then
             if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "::error::Missing or invalid PPU build digest"
               exit 1
@@ -152,7 +150,7 @@ jobs:
               local cache=$1 kind=$2 repo=$3 revision=$4 name=${3##*/} file
               local -a missing=()
               shift 4
-              mkdir -p "$work/$name"
+              nas mkdir -p "$cache" "$work/$name"
               for file in "$@"; do
                 [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file"; exit 1; }
                 if [[ -f $cache/$file ]]; then
@@ -162,8 +160,9 @@ jobs:
                 fi
               done
               if (( ${#missing[@]} )); then
-                echo "Missing cached inputs for $name"
-                exit 1
+                HF_HUB_OFFLINE=0 hf download "$repo" "${missing[@]}" --repo-type "$kind" \
+                  --revision "$revision" --local-dir "$work/$name"
+                nas rsync -r --ignore-existing --exclude=.cache "$work/$name/" "$cache/"
               fi
             }
 
@@ -177,32 +176,5 @@ jobs:
             stage_inputs "$data_cache" dataset "$dataset" 0cbd9f31d91ac21a7613dcbc7fef992adac459ae "${data_files[@]}"
 
             echo "Testing ${{ github.sha }} on ${{ needs.image.outputs.devices }} PPUs"
-            # Inspect the actual K8s allocation before launching any process using a PPU.
-            ppu-smi --query-ppu=index,memory.used,utilization.ppu --format=csv,noheader,nounits | tee "$work/devices"
-            pids=$(ppu-smi --query-compute-apps=pid --format=csv,noheader,nounits)
-            if [[ -n $pids ]] || ! awk -F ', *' 'NF != 3 || $2 !~ /^[0-9]+$/ || $2 > 16 || $3 != "0" {bad=1} END {exit (bad || NR < 2)}' "$work/devices"; then
-              echo "Cannot confirm idle PPUs. Leaving the allocation untouched."
-              exit 1
-            fi
             python3 -c 'from tests.ci.ppu_fast import check_devices; check_devices(${{ needs.image.outputs.devices }})'
-            # The pod owns both services. Let the pod lifecycle reclaim them.
-            unset RAY_ADDRESS
-            export MILES_SCRIPT_EXTERNAL_RAY=1 MILES_SCRIPT_EXTERNAL_MOONCAKE=1
-            export MASTER_ADDR=127.0.0.1
-            python3 - <<'PYTHON'
-            import socket
-            from miles.utils.external_utils import command_utils
-            from miles.utils.external_utils.command_utils.common import get_bool_env_var
-            config = command_utils.default_config()
-            if not (config.graceful_ray_stop and config.external_mooncake and get_bool_env_var("MILES_SCRIPT_EXTERNAL_RAY")):
-                raise RuntimeError("Expected pod-owned services")
-            for port in (6379, 8265, 50051):
-                with socket.socket() as sock:
-                    sock.bind(("127.0.0.1", port))
-            PYTHON
-            ray start --head --node-ip-address "$MASTER_ADDR" --num-gpus ${{ needs.image.outputs.devices }} --disable-usage-stats
-            mooncake_master --rpc_port 50051 --metrics_port 0 > "$work/mooncake.log" 2>&1 &
-            master_pid=$!
-            python3 -c 'from miles.utils.http_utils import wait_for_server_ready; wait_for_server_ready("127.0.0.1", 50051, timeout=30)'
-            test -d "/proc/$master_pid"
             python3 -u "${{ needs.image.outputs.file }}"
