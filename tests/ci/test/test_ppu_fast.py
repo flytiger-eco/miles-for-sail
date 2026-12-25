@@ -15,6 +15,24 @@ from tests.ci.ci_register import CIRegistry, HWBackend, register_cpu_ci
 
 register_cpu_ci(est_time=1, suite="stage-a-cpu", labels=[])
 
+_COMPACT = "tests/e2e/short/test_qwen2.5_0.5B_compact_rollout.py"
+_EXTERNAL = "tests/e2e/short/test_qwen2.5_0.5B_external_rollout.py"
+_FOUR_DEVICE_NIGHTLY = {
+    "tests/e2e/sglang_config/test_sglang_config.py",
+    "tests/e2e/sglang_config/test_sglang_config_mixed_offload.py",
+    "tests/e2e/short/test_qwen2.5_0.5B_opd_sglang.py",
+}
+_COLOCATE = "tests/e2e/short/test_qwen2.5_0.5B_fully_async_colocate.py"
+_LORA = "tests/e2e/lora/test_lora_qwen2.5_0.5B.py"
+
+
+def _select_files(*args):
+    return ppu_fast.select_files(ppu_fast.plan_cases(*args))
+
+
+def _select_gsm8k(*args, **kwargs):
+    return ppu_fast.select_gsm8k(ppu_fast.plan_cases(*args, **kwargs))
+
 
 def _test(path, labels, *, devices=1, **kwargs):
     return CIRegistry(
@@ -40,7 +58,7 @@ def test_same_pr_policy_selects_fast_files_once_and_preserves_device_count():
         _test("tests/fast-gpu/test_disabled.py", ["precision"], disabled="not supported"),
         _test("tests/e2e/test_other.py", ["precision"]),
     ]
-    select = ppu_fast.select_files
+    select = _select_files
     assert select(registrations, "regular", [], []) == {}
     assert select(registrations, "regular", ["run-ci-precision"], []) == {1: [fast]}
     assert select(registrations, "regular", ["run-ci-precision"], [fast.suite]) == {}
@@ -55,7 +73,7 @@ def test_ppu_schedule_honors_cadence_and_stage_exclusions(cron):
     nightly = _test("tests/fast-gpu/test_nightly.py", ["precision"], nightly=True)
     e2e = _test("tests/e2e/test_training.py", ["precision"])
     policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
-    selected_by_device = ppu_fast.select_files(
+    selected_by_device = _select_files(
         [regular, nightly, e2e], policy.cadence, policy.raw_labels, policy.skipped_stages
     )
     # Sunday gives dual-backend suites a second pass. The fast suite only runs on Ray.
@@ -77,8 +95,8 @@ def test_ppu_schedule_honors_cadence_and_stage_exclusions(cron):
 def test_gsm8k_follows_registered_labels_outside_fast_matrix(labels, selected, monkeypatch):
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     regs = ppu_fast.collect_tests([ppu_fast._GSM8K])
-    assert ppu_fast.select_gsm8k(regs, "regular", labels, []) == ([ppu_fast._GSM8K] if selected else [])
-    assert ppu_fast.select_files(regs, "regular", labels, []) == {}
+    assert _select_gsm8k(regs, "regular", labels, []) == ([ppu_fast._GSM8K] if selected else [])
+    assert _select_files(regs, "regular", labels, []) == {}
 
 
 @pytest.mark.parametrize("cron", ci_policy.SCHEDULE_POLICIES)
@@ -86,7 +104,7 @@ def test_gsm8k_follows_scheduled_stage_filter(cron, monkeypatch):
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     regs = ppu_fast.collect_tests([ppu_fast._GSM8K])
     policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
-    selected = ppu_fast.select_gsm8k(regs, policy.cadence, policy.raw_labels, policy.skipped_stages)
+    selected = _select_gsm8k(regs, policy.cadence, policy.raw_labels, policy.skipped_stages)
     assert selected == ([] if cron == "0 15 * * 0" else [ppu_fast._GSM8K])
 
 
@@ -94,14 +112,27 @@ def test_gsm8k_path_ownership_preserves_other_registered_recipes(monkeypatch):
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     regs = ppu_fast.collect_tests(sorted(ppu_fast._GSM8K_FILES))
     labels = ["run-ci-short", "run-ci-mooncake"]
-    selected = ppu_fast.select_gsm8k(regs, "regular", labels, [])
-    assert sorted(selected) == sorted(ppu_fast._GSM8K_FILES)
-    by_label = ppu_fast.select_gsm8k(regs, "regular", labels, [], path_owned=True)
-    assert sorted(by_label) == sorted(ppu_fast._GSM8K_FILES - {ppu_fast._GSM8K})
+    expected = ppu_fast._GSM8K_FILES - {_COMPACT, _LORA} - _FOUR_DEVICE_NIGHTLY
+    selected = _select_gsm8k(regs, "regular", labels, [])
+    assert sorted(selected) == sorted(expected)
+    by_label = _select_gsm8k(regs, "regular", labels, [], path_owned=True)
+    assert sorted(by_label) == sorted(expected - {ppu_fast._GSM8K})
     assert ppu_fast.training_recipe("").filename == ppu_fast._GSM8K
-    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 4, 8]
+    assert sorted(ppu_fast.training_recipe(file).required_gpus for file in selected) == [2, 2, 2, 4, 4, 8, 8, 8]
     with pytest.raises(ValueError, match="Unsupported"):
         ppu_fast.training_recipe("tests/e2e/short/test_other.py")
+
+
+def test_two_device_gsm8k_recipes_keep_registered_labels_and_cadence(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    for file in [_COMPACT, _COLOCATE, _LORA]:
+        assert ppu_fast.training_recipe(file).required_gpus == 2
+    regs = ppu_fast.collect_tests(sorted(ppu_fast._GSM8K_FILES))
+    assert _select_gsm8k(regs, "regular", ["run-ci-lora"], []) == [_LORA]
+    for label in ["run-ci-all", "run-ci-image"]:
+        selected = _select_gsm8k(regs, "regular", [label], [])
+        assert sorted(selected) == sorted(ppu_fast._GSM8K_FILES - {_COMPACT} - _FOUR_DEVICE_NIGHTLY)
+    assert _COMPACT in _select_gsm8k(regs, "nightly", ["nightly"], [])
 
 
 @pytest.mark.parametrize("cron", ci_policy.SCHEDULE_POLICIES)
@@ -110,7 +141,7 @@ def test_all_gsm8k_files_follow_stage_exclusions(cron, monkeypatch):
     files = sorted(ppu_fast._GSM8K_FILES)
     regs = ppu_fast.collect_tests(files)
     policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
-    selected = ppu_fast.select_gsm8k(regs, policy.cadence, policy.raw_labels, policy.skipped_stages)
+    selected = _select_gsm8k(regs, policy.cadence, policy.raw_labels, policy.skipped_stages)
     assert sorted(selected) == ([] if cron == "0 15 * * 0" else files)
 
 
@@ -120,9 +151,33 @@ def test_legacy_gsm8k_uses_eight_devices_and_its_registered_labels(monkeypatch):
     recipe = ppu_fast.training_recipe(file)
     assert recipe.required_gpus == 8
     for label in ["run-ci-short", "run-ci-mooncake"]:
-        assert ppu_fast.select_gsm8k([recipe], "regular", [label], []) == [file]
-        assert not ppu_fast.select_gsm8k([recipe], "regular", [label], [recipe.suite])
-    assert not ppu_fast.select_gsm8k([recipe], "regular", ["run-ci-eval"], [])
+        assert _select_gsm8k([recipe], "regular", [label], []) == [file]
+        assert not _select_gsm8k([recipe], "regular", [label], [recipe.suite])
+    assert not _select_gsm8k([recipe], "regular", ["run-ci-eval"], [])
+
+
+def test_rpc_recipes_keep_their_store_labels_and_reservations(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    mooncake = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_ray_rpc_comm_mooncake_store.py"
+    ray = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_ray_rpc_comm_ray_store.py"
+    files = [mooncake, ray]
+    assert all(ppu_fast.training_recipe(file).required_gpus == 8 for file in files)
+    regs = ppu_fast.collect_tests(files)
+    for labels in (["run-ci-rpc-comm"], ["run-ci-short"], ["run-ci-mooncake", "run-ci-rpc-comm"]):
+        assert sorted(_select_gsm8k(regs, "regular", labels, [])) == files
+    assert _select_gsm8k(regs, "regular", ["run-ci-mooncake"], []) == [mooncake]
+    assert not _select_gsm8k(regs, "regular", ["run-ci-fully-async"], [])
+
+
+def test_four_device_gsm8k_short_recipes_keep_their_cadence(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    files = _FOUR_DEVICE_NIGHTLY | {_EXTERNAL}
+    regs = ppu_fast.collect_tests(sorted(files))
+    assert all(ppu_fast.training_recipe(file).required_gpus == 4 for file in files)
+    assert _select_gsm8k(regs, "regular", ["run-ci-short"], []) == [_EXTERNAL]
+    assert not _select_gsm8k(regs, "regular", ["run-ci-mooncake"], [])
+    assert sorted(_select_gsm8k(regs, "nightly", ["nightly"], [])) == sorted(files)
+    assert not _select_gsm8k(regs, "nightly", ["nightly"], ["stage-c-4-gpu-h200"])
 
 
 def test_gsm8k_eval_uses_its_own_labels_and_stage(monkeypatch):
@@ -131,16 +186,16 @@ def test_gsm8k_eval_uses_its_own_labels_and_stage(monkeypatch):
     filename = "tests/e2e/short/test_qwen2.5_0.5B_fully_async_eval.py"
     recipe = ppu_fast.training_recipe(filename)
     assert recipe.required_gpus == 4
-    for label in ["run-ci-fully-async", "run-ci-eval"]:
-        assert ppu_fast.select_gsm8k(regs, "regular", [label], []) == [filename]
-        assert not ppu_fast.select_gsm8k(regs, "regular", [label], [recipe.suite])
-    assert filename not in ppu_fast.select_gsm8k(regs, "regular", ["run-ci-mooncake"], [])
+    for label, others in [("run-ci-fully-async", [_COLOCATE]), ("run-ci-eval", [])]:
+        assert sorted(_select_gsm8k(regs, "regular", [label], [])) == sorted([filename, *others])
+        assert _select_gsm8k(regs, "regular", [label], [recipe.suite]) == others
+    assert filename not in _select_gsm8k(regs, "regular", ["run-ci-mooncake"], [])
 
 
 def test_gsm8k_requires_an_enabled_registration(monkeypatch):
     other = _test("tests/e2e/short/test_other.py", ["short"], devices=2)
     disabled = _test(ppu_fast._GSM8K, ["short"], devices=2, disabled="paused")
-    assert not ppu_fast.select_gsm8k([other, disabled], "regular", ["run-ci-all"], [])
+    assert not _select_gsm8k([other, disabled], "regular", ["run-ci-all"], [])
     monkeypatch.setattr(ppu_fast, "collect_tests", lambda files: [disabled])
     with pytest.raises(ValueError, match="one enabled"):
         ppu_fast.training_recipe(ppu_fast._GSM8K)
