@@ -258,7 +258,7 @@ def test_split_k_is_scoped_to_packing_subprocesses(tmp_path, monkeypatch, filena
     [
         ("_run-ppu-fast.yml", "plan", "image"),
         ("ppu-m890-smoke.yml", "image", "resolve"),
-        ("ppu-training.yml", "image", "resolve"),
+        ("_run-ppu-training.yml", "image", "resolve"),
         ("run-ci-file.yml", "resolve-file-run", "ppu-image"),
     ],
 )
@@ -288,6 +288,8 @@ def test_ppu_baseline_precedes_all_tags(tmp_path, workflow, job, step_id):
             timeout=5,
             env={
                 **os.environ,
+                "GITHUB_EVENT_NAME": "pull_request",
+                "GITHUB_REF": "refs/pull/42/merge",
                 "GITHUB_REPOSITORY": repo,
                 "GITHUB_OUTPUT": str(output),
                 "TAG": "pr-42-ppu",
@@ -488,7 +490,7 @@ def test_gsm8k_has_one_owner_on_main_prs():
     assert jobs["gsm8k"]["if"] == "needs.plan.outputs.gsm8k != '[]'"
     assert jobs["gsm8k"]["with"]["test_file"] == "${{ matrix.file }}"
     assert jobs["gsm8k"]["strategy"]["matrix"]["file"] == "${{ fromJSON(needs.plan.outputs.gsm8k) }}"
-    assert jobs["gsm8k"]["uses"] == docker["training"]["uses"] == "./.github/workflows/ppu-training.yml"
+    assert jobs["gsm8k"]["uses"] == docker["training"]["uses"] == "./.github/workflows/_run-ppu-training.yml"
     assert jobs["gsm8k"]["with"]["image_tag"] == "dev-ppu"
     assert "pr-{0}-ppu" in docker["training"]["with"]["image_tag"]
     assert "--variant ppu" in docker["build"]["steps"][-1]["run"]
@@ -496,8 +498,90 @@ def test_gsm8k_has_one_owner_on_main_prs():
     pr = yaml.safe_load((workflows / "pr-test.yml").read_text())["jobs"]["ppu-fast"]
     assert pr["secrets"] == jobs["gsm8k"]["secrets"] == docker["training"]["secrets"] == secret
     assert "PPU_UT_ROOT" not in str(jobs["run"])
-    gate = yaml.safe_load((workflows / "ppu-training.yml").read_text())["jobs"]["image"]["if"]
+    gate = yaml.safe_load((workflows / "_run-ppu-training.yml").read_text())["jobs"]["image"]["if"]
     assert (
         "github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
         in gate
     )
+
+
+def test_manual_ppu_build_uses_release_lock(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load((root / ".github/workflows/ppu-training.yml").read_text())
+    assert set(workflow[True]) == {"workflow_dispatch"}
+    build = workflow["jobs"]["build"]
+    assert build["if"] == "github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/v0.2.1'"
+    steps = {s["id"]: s for s in build["steps"] if "id" in s}
+    publish = steps["publish"]["with"]
+    assert publish["file"] == "docker/Dockerfile.ppu" and publish["push"] is True
+    assert "${{ github.run_id }}-${{ github.run_attempt }}-ppu" in publish["tags"]
+    assert publish["build-args"].splitlines() == [
+        "SGLANG_COMMIT=${{ steps.lock.outputs.sglang }}",
+        "MEGATRON_COMMIT=${{ steps.lock.outputs.megatron }}",
+    ]
+    lock = Path(".github/scripts/ppu/release-lock.json")
+    (tmp_path / lock).parent.mkdir(parents=True)
+    pins = json.loads((root / lock).read_text())
+    output = tmp_path / "output"
+    for overrides in ({"release_branch": "release/v0.2.0"}, {"sglang_commit": ""}, {"megatron_commit": "main"}, {}):
+        (tmp_path / lock).write_text(json.dumps({**pins, **overrides}))
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", steps["lock"]["run"]],
+            cwd=tmp_path,
+            env={**os.environ, "GITHUB_REF_NAME": "v0.2.1", "GITHUB_OUTPUT": str(output)},
+            timeout=5,
+        )
+        if overrides:
+            assert result.returncode and not output.read_text()
+        else:
+            assert result.returncode == 0
+            assert output.read_text().splitlines() == [
+                f"sglang={pins['sglang_commit']}",
+                f"megatron={pins['megatron_commit']}",
+            ]
+
+
+def test_manual_ppu_training_requires_the_published_digest(tmp_path):
+    workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
+    manual = yaml.safe_load((workflows / "ppu-training.yml").read_text())["jobs"]
+    assert manual["build"]["outputs"]["digest"] == "${{ steps.publish.outputs.digest }}"
+    train = manual["train"]
+    assert train["needs"] == "build" and "if" not in train
+    assert train["with"] == {"release_digest": "${{ needs.build.outputs.digest }}"}
+    assert train["uses"] == "./.github/workflows/_run-ppu-training.yml"
+    jobs = yaml.safe_load((workflows / "_run-ppu-training.yml").read_text())["jobs"]
+    resolve = next(s for s in jobs["image"]["steps"] if s.get("id") == "resolve")
+    assert resolve["env"]["DIGEST"] == "${{ inputs.release_digest }}"
+    assert jobs["train"]["needs"] == "image"
+    assert jobs["train"]["steps"][-1]["with"]["image"] == "${{ needs.image.outputs.ref }}"
+
+    # A fallback to the ordinary resolver would silently succeed with a different image.
+    fallback = tmp_path / ".github/actions/resolve-dependency-refs/resolve-ppu-image.sh"
+    fallback.parent.mkdir(parents=True)
+    fallback.write_text('echo "ref=baseline" >> "$GITHUB_OUTPUT"')
+    repo = "flytiger-eco/miles-for-sail"
+    digest = "sha256:" + "b" * 64
+    output = tmp_path / "output"
+    stub = 'docker() { [[ "$*" == "buildx imagetools inspect $EXPECTED --raw" ]] || exit 2; return "$STATUS"; }\n'
+    for value, status in (("", 0), ("dev-ppu", 0), (digest, 1), (digest, 0)):
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", stub + resolve["run"]],
+            cwd=tmp_path,
+            timeout=5,
+            env={
+                **os.environ,
+                "GITHUB_REPOSITORY": repo,
+                "GITHUB_REF": "refs/heads/v0.2.1",
+                "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+                "DIGEST": value,
+                "EXPECTED": f"ghcr.io/{repo}@{digest}",
+                "STATUS": str(status),
+            },
+        )
+        if value != digest or status:
+            assert result.returncode and not output.exists()
+        else:
+            assert result.returncode == 0
+            assert output.read_text().strip() == f"ref=ghcr.io/{repo}@{digest}"
