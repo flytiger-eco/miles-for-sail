@@ -9,7 +9,10 @@ permissions:
 
 jobs:
   build:
-    if: github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/v0.2.1'
+    if: >-
+      github.repository == 'flytiger-eco/miles-for-sail' &&
+      (github.ref == 'refs/heads/v0.2.1' ||
+       (github.ref == 'refs/heads/ci/v021-manual-ppu-build-train' && github.actor == 'kkodoo' && github.triggering_actor == 'kkodoo'))
     runs-on: ubuntu-latest
     timeout-minutes: 180
     permissions:
@@ -26,7 +29,7 @@ jobs:
         id: lock
         shell: bash
         run: |
-          jq -esr --arg branch "release/$GITHUB_REF_NAME" '
+          jq -esr --arg branch "release/v0.2.1" '
             select(length == 1) | .[0] |
             select(.release_branch == $branch and
                    .sglang_repo == "sgl-project/sglang" and .megatron_repo == "radixark/Megatron-LM" and
@@ -64,7 +67,7 @@ jobs:
           file: docker/Dockerfile.ppu
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}-ppu
+          tags: ghcr.io/${{ github.repository }}:v0.2.1-pr108-${{ github.run_id }}-${{ github.run_attempt }}-ppu
           build-args: |
             SGLANG_COMMIT=${{ steps.lock.outputs.sglang }}
             MEGATRON_COMMIT=${{ steps.lock.outputs.megatron }}

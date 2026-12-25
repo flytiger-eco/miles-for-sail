@@ -510,7 +510,11 @@ def test_manual_ppu_build_uses_release_lock(tmp_path):
     workflow = yaml.safe_load((root / ".github/workflows/ppu-training.yml").read_text())
     assert set(workflow[True]) == {"workflow_dispatch"}
     build = workflow["jobs"]["build"]
-    assert build["if"] == "github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/v0.2.1'"
+    assert build["if"] == (
+        "github.repository == 'flytiger-eco/miles-for-sail' && (github.ref == 'refs/heads/v0.2.1' ||\n"
+        " (github.ref == 'refs/heads/ci/v021-manual-ppu-build-train' && github.actor == 'kkodoo' "
+        "&& github.triggering_actor == 'kkodoo'))"
+    )
     steps = {s["id"]: s for s in build["steps"] if "id" in s}
     publish = steps["publish"]["with"]
     assert publish["file"] == "docker/Dockerfile.ppu" and publish["push"] is True
@@ -541,7 +545,8 @@ def test_manual_ppu_build_uses_release_lock(tmp_path):
             ]
 
 
-def test_manual_ppu_training_requires_the_published_digest(tmp_path):
+@pytest.mark.parametrize("ref", ["refs/heads/v0.2.1", "refs/heads/ci/v021-manual-ppu-build-train"])
+def test_manual_ppu_training_requires_the_published_digest(tmp_path, ref):
     workflows = Path(__file__).resolve().parents[3] / ".github/workflows"
     manual = yaml.safe_load((workflows / "ppu-training.yml").read_text())["jobs"]
     assert manual["build"]["outputs"]["digest"] == "${{ steps.publish.outputs.digest }}"
@@ -571,7 +576,7 @@ def test_manual_ppu_training_requires_the_published_digest(tmp_path):
             env={
                 **os.environ,
                 "GITHUB_REPOSITORY": repo,
-                "GITHUB_REF": "refs/heads/v0.2.1",
+                "GITHUB_REF": ref,
                 "GITHUB_EVENT_NAME": "workflow_dispatch",
                 "GITHUB_OUTPUT": str(output),
                 "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
