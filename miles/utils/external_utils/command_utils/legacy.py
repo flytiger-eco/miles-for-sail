@@ -25,7 +25,7 @@ from miles.utils.external_utils.command_utils.common import (
 )
 from miles.utils.external_utils.command_utils.ray_backend.backend import RayCommandBackend
 from miles.utils.external_utils.command_utils.ray_backend.command import start_mooncake_master
-from miles.utils.typer_utils import dataclass_cli
+from miles.utils.typer_utils import dataclass_cli, dataclass_from_env
 from miles.utils.workers.types import ClusterBackend
 
 __all__ = [
@@ -68,6 +68,13 @@ class ExecuteTrainConfig:
     external_mooncake: bool = field(default=False, kw_only=True)
 
 
+@dataclass
+class _RayLaunchDefaults:
+    # The v1 entry point is Ray-only. Do not inherit v2 deployment settings.
+    graceful_ray_stop: bool = False
+    extra_env_vars: str = ""
+
+
 def execute_train(
     train_args: str,
     num_gpus_per_node: int,
@@ -79,8 +86,6 @@ def execute_train(
     megatron_path: str = "/root/Megatron-LM",
     job_lifetime: Literal["independent", "launcher"] = "independent",
 ) -> None:
-    if config is None:
-        config = ExecuteTrainConfig()
     current_config = _to_current_config(config)
     _create_ray_backend(current_config).execute_train(
         config=current_config,
@@ -161,7 +166,12 @@ def check_has_nvlink() -> bool:
     return _create_ray_backend()._check_has_nvlink()
 
 
-def _to_current_config(config: ExecuteTrainConfig) -> _CurrentExecuteTrainConfig:
+def _to_current_config(config: ExecuteTrainConfig | None) -> _CurrentExecuteTrainConfig:
+    if config is None:
+        defaults = dataclass_from_env(_RayLaunchDefaults)
+        return _CurrentExecuteTrainConfig(
+            graceful_ray_stop=defaults.graceful_ray_stop, extra_env_vars=defaults.extra_env_vars
+        )
     return _CurrentExecuteTrainConfig(
         cuda_core_dump=config.cuda_core_dump,
         external_mooncake=config.external_mooncake,

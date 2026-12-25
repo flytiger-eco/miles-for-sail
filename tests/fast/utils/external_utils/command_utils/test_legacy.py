@@ -47,11 +47,48 @@ def _ray_start_environments_on_workers(fan_out_command: str, tmp_path: Path) -> 
 
 
 class TestExecuteTrainConfig:
+    def test_implicit_config_honors_ray_launch_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        backend = _RecordingBackend()
+        monkeypatch.setattr(legacy, "_create_ray_backend", lambda config: backend)
+        monkeypatch.setenv("MILES_SCRIPT_GRACEFUL_RAY_STOP", "1")
+        monkeypatch.setenv("MILES_SCRIPT_EXTRA_ENV_VARS", '{"SGLANG_MEMORY_SAVER_CUDA_GRAPH":"false"}')
+        monkeypatch.setenv("MILES_SCRIPT_CLUSTER_BACKEND", "kubernetes")
+
+        legacy.execute_train("--ci-test", 8, "qwen2.5-0.5B", extra_env_vars={"CALLER": "kept"})
+
+        call = backend.calls[0]
+        config = call["config"]
+        assert isinstance(config, CurrentExecuteTrainConfig)
+        assert config.cluster_backend is ClusterBackend.RAY
+        assert config.graceful_ray_stop is True
+        extra_env_vars = call["extra_env_vars"]
+        assert isinstance(extra_env_vars, dict)
+        assert base_backend.resolve_extra_env_vars(extra_env_vars, config) == {
+            "SGLANG_MEMORY_SAVER_CUDA_GRAPH": "false",
+            "CALLER": "kept",
+        }
+
+    def test_implicit_config_keeps_v1_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        backend = _RecordingBackend()
+        monkeypatch.setattr(legacy, "_create_ray_backend", lambda config: backend)
+        monkeypatch.delenv("MILES_SCRIPT_GRACEFUL_RAY_STOP", raising=False)
+        monkeypatch.delenv("MILES_SCRIPT_EXTRA_ENV_VARS", raising=False)
+        monkeypatch.setenv("SLURM_JOB_NUM_NODES", "3")
+
+        legacy.execute_train("--ci-test", 8, "qwen2.5-0.5B")
+
+        config = backend.calls[0]["config"]
+        assert isinstance(config, CurrentExecuteTrainConfig)
+        assert config.graceful_ray_stop is False
+        assert config.extra_env_vars == ""
+        assert config.num_nodes == 3
+
     @pytest.mark.parametrize("external_mooncake", [False, True])
     def test_positional_v1_config_is_converted_before_launch(
         self, monkeypatch: pytest.MonkeyPatch, external_mooncake: bool
     ) -> None:
         """The v1 positional field order and values must reach the current backend unchanged."""
+        monkeypatch.setenv("MILES_SCRIPT_EXTRA_ENV_VARS", "MY_VAR=from_env")
         config = legacy.ExecuteTrainConfig(True, 4, "MY_VAR=value", "/output", external_mooncake=external_mooncake)
         backend = _RecordingBackend()
         current_configs: list[CurrentExecuteTrainConfig] = []

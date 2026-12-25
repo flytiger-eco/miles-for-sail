@@ -43,6 +43,7 @@ _GSM8K = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py"
 # Only these training scripts use the staged Qwen and GSM8K inputs.
 _GSM8K_FILES = {
     _GSM8K,
+    "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short_legacy_api.py",
     "tests/e2e/short/test_qwen2.5_0.5B_fully_async_eval.py",
     "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_async_short.py",
 }
@@ -67,7 +68,7 @@ def training_recipe(filename):
     if filename not in _GSM8K_FILES:
         raise ValueError("Unsupported PPU training file")
     tests = [r for r in collect_tests([filename]) if r.backend == HWBackend.CUDA and not r.disabled]
-    if len(tests) != 1 or tests[0].required_gpus not in (2, 4):
+    if len(tests) != 1 or tests[0].required_gpus not in (2, 4, 8):
         raise ValueError(f"Expected one enabled PPU training registration for {filename}")
     return tests[0]
 
