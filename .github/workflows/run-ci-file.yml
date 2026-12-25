@@ -23,7 +23,7 @@ on:
         required: true
         type: string
       hw:
-        description: 'Hardware backend (auto for CPU/CUDA, rocm for AMD, ppu for single-device SAIL tests).'
+        description: 'Hardware backend (auto for CPU/CUDA, rocm for AMD, ppu for single-device PPU tests).'
         required: false
         type: choice
         options: [auto, rocm, ppu]
@@ -155,7 +155,7 @@ jobs:
               exit 1
             fi
             if [[ "$HAS_PINS" != false ]]; then
-              echo "::error::PPU runs use the dependencies installed in the SAIL image."
+              echo "::error::PPU runs use the dependencies installed in the PPU image."
               exit 1
             fi
           fi
@@ -196,7 +196,7 @@ jobs:
               echo "::error::ROCm file runs are disabled in miles-for-sail."
               exit 1
             fi
-            echo "tag=${CI_IMAGE_TAG:-dev-sail}" >> "$GITHUB_OUTPUT"
+            echo "tag=${CI_IMAGE_TAG:-dev-ppu}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -n "${CI_IMAGE_TAG}" ]; then
@@ -237,7 +237,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Pin the SAIL image by digest
+      - name: Pin the PPU image by digest
         id: ppu-image
         if: steps.resolve.outputs.hw == 'ppu'
         shell: bash

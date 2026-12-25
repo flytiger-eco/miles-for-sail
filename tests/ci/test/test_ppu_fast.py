@@ -290,8 +290,8 @@ def test_ppu_baseline_precedes_all_tags(tmp_path, workflow, job, step_id):
                 **os.environ,
                 "GITHUB_REPOSITORY": repo,
                 "GITHUB_OUTPUT": str(output),
-                "TAG": "pr-42-sail",
-                "IMAGE": f"ghcr.io/{repo}:dev-sail",
+                "TAG": "pr-42-ppu",
+                "IMAGE": f"ghcr.io/{repo}:dev-ppu",
                 "PR_NUMBER": "42",
                 "EXPECTED": f"ghcr.io/{repo}@{digest}",
                 "INSPECT_STATUS": str(status),
@@ -337,11 +337,39 @@ def test_cpu_baseline_is_downstream_only_and_respects_overrides(tmp_path):
     assert resolve() == {"ci_sglang_pr": "release-s", "ci_megatron_pr": "release-m"}
 
 
+@pytest.mark.parametrize("tag", ["dev-ppu", "dev-ppu-202612140656", "pr-42-ppu", "dev-sail", "pr-42-sail"])
+def test_explicit_image_tag_without_baseline(tmp_path, tag):
+    script = Path(__file__).resolve().parents[3] / ".github/actions/resolve-dependency-refs/resolve-ppu-image.sh"
+    output = tmp_path / "output"
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'docker() { echo "$4" > inspected; printf image; }; export -f docker; bash "$1" "$2"',
+            "test",
+            str(script),
+            tag,
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "GITHUB_REPOSITORY": "example/miles", "GITHUB_OUTPUT": str(output)},
+        timeout=5,
+    )
+    inspected = tmp_path / "inspected"
+    if tag.endswith("-sail"):
+        assert result.returncode != 0
+        assert not inspected.exists()
+        assert not output.exists()
+    else:
+        assert result.returncode == 0
+        assert inspected.read_text().strip() == f"ghcr.io/example/miles:{tag}"
+        assert output.read_text().strip() == "ref=ghcr.io/example/miles@sha256:" + hashlib.sha256(b"image").hexdigest()
+
+
 @pytest.mark.parametrize(
     "pr_number,base_hash,tag",
-    [("42", "current", "dev-sail"), ("42", "base", "pr-42-sail"), ("", "base", "dev-sail")],
+    [("42", "current", "dev-ppu"), ("42", "base", "pr-42-ppu"), ("", "base", "dev-ppu")],
 )
-def test_pins_matching_sail_image(tmp_path, pr_number, base_hash, tag):
+def test_pins_matching_ppu_image(tmp_path, pr_number, base_hash, tag):
     root = Path(__file__).resolve().parents[3]
     plan = yaml.safe_load((root / ".github/workflows/_run-ppu-fast.yml").read_text())["jobs"]["plan"]
     step = next(step for step in plan["steps"] if step.get("id") == "image")
@@ -461,6 +489,9 @@ def test_gsm8k_has_one_owner_on_main_prs():
     assert jobs["gsm8k"]["with"]["test_file"] == "${{ matrix.file }}"
     assert jobs["gsm8k"]["strategy"]["matrix"]["file"] == "${{ fromJSON(needs.plan.outputs.gsm8k) }}"
     assert jobs["gsm8k"]["uses"] == docker["training"]["uses"] == "./.github/workflows/ppu-training.yml"
+    assert jobs["gsm8k"]["with"]["image_tag"] == "dev-ppu"
+    assert "pr-{0}-ppu" in docker["training"]["with"]["image_tag"]
+    assert "--variant ppu" in docker["build"]["steps"][-1]["run"]
     secret = {"PPU_UT_ROOT_AISW": "${{ secrets.PPU_UT_ROOT_AISW }}"}
     pr = yaml.safe_load((workflows / "pr-test.yml").read_text())["jobs"]["ppu-fast"]
     assert pr["secrets"] == jobs["gsm8k"]["secrets"] == docker["training"]["secrets"] == secret

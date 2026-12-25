@@ -51,9 +51,9 @@ VARIANTS = {
         "dockerfile": "docker/Dockerfile.tpu",
         "build_args": {},
     },
-    "sail": {
+    "ppu": {
         "platforms": ["linux/amd64"],
-        "tag_postfix": "-sail",
+        "tag_postfix": "-ppu",
         "dockerfile": "docker/Dockerfile.ppu",
         "build_args": {},
     },
@@ -101,9 +101,6 @@ VARIANTS = {
         },
     },
 }
-
-# Local PPU builds share the recipe used by the existing SAIL CI and release tags.
-VARIANTS["ppu"] = {**VARIANTS["sail"], "tag_postfix": "-ppu"}
 
 # PR images live with Miles' CUDA/TPU PR tags; rolling ROCm tags keep their
 # existing repository and native-platform behavior. The PR tag carries its own
@@ -214,7 +211,6 @@ class Variant(str, Enum):
     cu13_aarch64 = "cu13-aarch64"
     rubin = "rubin"
     tpu = "tpu"
-    sail = "sail"
     ppu = "ppu"
     rocm724_mi35x = "rocm724-mi35x"
     rocm10_mi35x = "rocm10-mi35x"

@@ -1,6 +1,6 @@
 # doc-dev: docs/developer/ci/02-docker-build.md
-# Build the Zhenwu M890 image from the repository root with --variant sail or ppu.
-#       python docker/build.py --variant sail --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
+# Build the Zhenwu M890 image from the repository root with --variant ppu.
+#       python docker/build.py --variant ppu --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
 #
 # Patch SGLang for dual GEMM, speculative sampling, activation math, JIT flags and FP4 conversion.
 # This torch 2.13 image supports Megatron training. TorchTitan requires torch >=2.14.

@@ -95,8 +95,8 @@ def plan_file_run(
             raise FileRunError("PPU file runs are only available in miles-for-sail")
         if cluster_backend != "auto":
             raise FileRunError("PPU file runs do not accept --cluster-backend")
-        if not re.fullmatch(r"dev-sail(-[0-9]{12})?", image_tag):
-            raise FileRunError("PPU file runs require dev-sail or dev-sail-YYYYMMDDHHMM")
+        if not re.fullmatch(r"dev-ppu(-[0-9]{12})?", image_tag):
+            raise FileRunError("PPU file runs require dev-ppu or dev-ppu-YYYYMMDDHHMM")
     if hw == "rocm" and cluster_backend != "auto":
         raise FileRunError(
             f"--cluster-backend selects Ray or Kubernetes for a CUDA file; a ROCm file run has no such choice. "

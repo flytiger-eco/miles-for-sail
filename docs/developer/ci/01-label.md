@@ -77,7 +77,7 @@ In `flytiger-eco/miles-for-sail`, use `/rerun-test <test-file>` for registered C
 /rerun-test tests/fast-gpu/test_quantizer_ci.py --hw ppu
 ```
 
-PPU runs require write or admin permission. The workflow checks the current PR head, reads the device count from the enabled GPU registration and runs the full file with pytest. It fails if all cases skip. The [shared CI baseline](/developer/ci/02-docker-build#zhenwu-m890-image-ci) takes precedence over image tags. Without it, the image defaults to `dev-sail` and `ci-image-tag` can select `dev-sail-YYYYMMDDHHMM`. Dependency overrides, cluster backend overrides, multi-device files and E2E tests are unsupported for PPU reruns.
+PPU runs require write or admin permission. The workflow checks the current PR head, reads the device count from the enabled GPU registration and runs the full file with pytest. It fails if all cases skip. The [shared CI baseline](/developer/ci/02-docker-build#zhenwu-m890-image-ci) takes precedence over image tags. Without it, the image defaults to `dev-ppu` and `ci-image-tag` can select `dev-ppu-YYYYMMDDHHMM`. Dependency overrides, cluster backend overrides, multi-device files and E2E tests are unsupported for PPU reruns.
 
 The gateway rejects `--hw rocm`, label commands, `/clear-labels` and `/rerun-failed-ci` before dispatch. The full command set below applies to `radixark/miles`.
 

@@ -92,11 +92,12 @@ class TestClusterToolsInEveryTrainingImage:
         assert re.search(r'^HELM_VERSION="v\d+\.\d+\.\d+"$', script, re.MULTILINE)
         assert script.count("sha256sum -c -") == 2
 
-    @pytest.mark.parametrize("variant", ["sail", "ppu"])
-    def test_zhenwu_variants_use_the_same_recipe_with_distinct_tags(self, variant):
-        config = build_module().VARIANTS[variant]
-        assert config["dockerfile"] == "docker/Dockerfile.ppu"
-        assert config["tag_postfix"] == f"-{variant}"
+    def test_zhenwu_uses_one_ppu_variant(self):
+        builder = build_module()
+        assert "sail" not in builder.VARIANTS
+        assert "sail" not in {variant.value for variant in builder.Variant}
+        assert builder.VARIANTS["ppu"]["dockerfile"] == "docker/Dockerfile.ppu"
+        assert builder.VARIANTS["ppu"]["tag_postfix"] == "-ppu"
 
     def test_every_variant_of_the_build_script_is_covered(self):
         """A new variant pointing at a third Dockerfile must not quietly opt out of this check."""

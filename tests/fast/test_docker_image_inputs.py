@@ -15,8 +15,15 @@ def test_dockerfile_and_requirements_are_inputs():
     assert image_inputs._matches("docker/patch/cu13/some.patch")
 
 
-def test_sail_tracks_tile_kernels_patch():
-    assert image_inputs._matches("docker/patch/tile_kernels_target.patch", variant="sail")
+def test_ppu_tracks_the_recipe_and_sail_patches():
+    assert "sail" not in image_inputs.HARDWARE_BY_VARIANT
+    for path in (
+        "docker/Dockerfile.ppu",
+        "docker/Dockerfile.ppu.dockerignore",
+        "docker/patch/tile_kernels_target.patch",
+        "docker/sail_patch/apply_sglang_patches.sh",
+    ):
+        assert image_inputs._matches(path, variant="ppu")
 
 
 def test_rocm_dockerfile_is_not_a_cu13_input():

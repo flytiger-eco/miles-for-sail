@@ -142,11 +142,11 @@ gh workflow run release-wheel.yml --ref main -f release_tag="v${EXACT_VERSION}"
 
 ## Zhenwu-M890 prerelease images in miles-for-sail
 
-In the Actions tab of `flytiger-eco/miles-for-sail`, select **Promote Zhenwu-M890 dev image**, choose **Run workflow** on `main`, and enter the source GHCR tag and prerelease version. Use `dev-sail-YYYYMMDDHHMM` (UTC) to select a particular build, or `dev-sail` to select the rolling tag at execution time. The version takes the form `X.Y.Z+vA.B.C-rc.N` and also accepts `pre.N`, `alpha.N` and `beta.N` suffixes.
+In the Actions tab of `flytiger-eco/miles-for-sail`, select **Promote Zhenwu-M890 dev image**, choose **Run workflow** on `main`, and enter the source GHCR tag and prerelease version. Use `dev-ppu-YYYYMMDDHHMM` (UTC) to select a particular build, or `dev-ppu` to select the rolling tag at execution time. The version takes the form `X.Y.Z+vA.B.C-rc.N` and also accepts `pre.N`, `alpha.N` and `beta.N` suffixes.
 
 ```bash
-gh workflow run release-sail.yml --repo flytiger-eco/miles-for-sail --ref main \
-  -f source_tag=dev-sail-202612140656 -f prerelease_version=0.1.2+v0.1.0-rc.1
+gh workflow run release-ppu.yml --repo flytiger-eco/miles-for-sail --ref main \
+  -f source_tag=dev-ppu-202612140656 -f prerelease_version=0.1.2+v0.1.0-rc.1
 ```
 
-This example creates the GHCR tag `ghcr.io/flytiger-eco/miles-for-sail:0.1.2-v0.1.0-rc.1-sail`. The workflow copies the selected manifest by digest and verifies that the version tag resolves to the same digest. A retry accepts an existing tag only if its digest matches. The Actions summary includes the digest-pinned pull command. This operation publishes only a container tag.
+This example creates the GHCR tag `ghcr.io/flytiger-eco/miles-for-sail:0.1.2-v0.1.0-rc.1-ppu`. The workflow copies the selected manifest by digest and verifies that the version tag resolves to the same digest. A retry accepts an existing tag only if its digest matches. The Actions summary includes the digest-pinned pull command. This operation publishes only a container tag.
