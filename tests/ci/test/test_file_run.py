@@ -95,12 +95,12 @@ def test_ppu_plan_reuses_only_the_single_device_gpu_registration():
     path = "tests/fast-gpu/test_quantizer_ci.py"
     gpu = replace(_make(path, suite="stage-b-2-gpu-h200"), num_gpus=1)
     repo = "flytiger-eco/miles-for-sail"
-    plan = plan_file_run([gpu, _make(path, backend=HWBackend.ROCM)], path, "dev-sail", hw="ppu", image_repo=repo)
+    plan = plan_file_run([gpu, _make(path, backend=HWBackend.ROCM)], path, "dev-ppu", hw="ppu", image_repo=repo)
     assert plan == {
         "hw": "ppu",
         "num_gpus": "1",
         "suite": "fast-ppu",
-        "container_image": f"ghcr.io/{repo}:dev-sail",
+        "container_image": f"ghcr.io/{repo}:dev-ppu",
         "timeout_seconds": "1800",
     }
     for invalid in (
@@ -111,13 +111,14 @@ def test_ppu_plan_reuses_only_the_single_device_gpu_registration():
         replace(gpu, filename="tests/e2e/test_a.py"),
     ):
         with pytest.raises(FileRunError):
-            plan_file_run([invalid], invalid.filename, "dev-sail", hw="ppu", image_repo=repo)
+            plan_file_run([invalid], invalid.filename, "dev-ppu", hw="ppu", image_repo=repo)
     with pytest.raises(FileRunError, match="only available"):
-        plan_file_run([gpu], path, "dev-sail", hw="ppu")
-    with pytest.raises(FileRunError, match="dev-sail"):
-        plan_file_run([gpu], path, "dev", hw="ppu", image_repo=repo)
+        plan_file_run([gpu], path, "dev-ppu", hw="ppu")
+    for invalid_tag in ("dev", "dev-sail", "dev-sail-202612140656"):
+        with pytest.raises(FileRunError, match="dev-ppu"):
+            plan_file_run([gpu], path, invalid_tag, hw="ppu", image_repo=repo)
     with pytest.raises(FileRunError, match="cluster-backend"):
-        plan_file_run([gpu], path, "dev-sail", hw="ppu", cluster_backend="ray", image_repo=repo)
+        plan_file_run([gpu], path, "dev-ppu", hw="ppu", cluster_backend="ray", image_repo=repo)
 
 
 @pytest.mark.parametrize("scenario", ["valid", "fork", "closed", "stale", "dependency-pin", "upstream"])

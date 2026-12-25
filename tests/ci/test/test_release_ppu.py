@@ -12,11 +12,11 @@ from tests.ci.ci_register import register_cpu_ci
 register_cpu_ci(est_time=1, suite="stage-a-cpu", labels=[])
 
 ROOT = Path(__file__).resolve().parents[3]
-WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/release-sail.yml").read_text())
+WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/release-ppu.yml").read_text())
 PROMOTE = next(step["run"] for step in WORKFLOW["jobs"]["promote"]["steps"] if "run" in step)
 REPO = "ghcr.io/flytiger-eco/miles-for-sail"
 VERSION = "0.1.2+v0.1.0-rc.1"
-TARGET = f"{REPO}:0.1.2-v0.1.0-rc.1-sail"
+TARGET = f"{REPO}:0.1.2-v0.1.0-rc.1-ppu"
 MANIFEST = b'{"schemaVersion":2,"manifests":[]}'
 DIGEST = "sha256:" + hashlib.sha256(MANIFEST).hexdigest()
 
@@ -66,7 +66,7 @@ esac
                 "REPO": REPO,
                 "TARGET": TARGET,
                 "DIGEST": DIGEST,
-                "SOURCE_TAG": "dev-sail",
+                "SOURCE_TAG": "dev-ppu",
                 "VERSION": VERSION,
                 **overrides,
             },
@@ -77,7 +77,7 @@ esac
     return run
 
 
-@pytest.mark.parametrize("source_tag", ["dev-sail", "dev-sail-202612140656"])
+@pytest.mark.parametrize("source_tag", ["dev-ppu", "dev-ppu-202612140656"])
 def test_promotes_by_digest_and_reuses_the_same_tag_on_retry(promote, tmp_path, source_tag):
     for _ in range(2):
         result = promote(SOURCE_TAG=source_tag)
@@ -124,7 +124,9 @@ def test_verify_after_publication_and_reject_conflicting_retry(promote, tmp_path
     assert not (tmp_path / "summary").exists()
 
 
-@pytest.mark.parametrize("inputs", [{"SOURCE_TAG": "latest-sail"}, {"VERSION": "0.1.2+v0.1.0"}])
+@pytest.mark.parametrize(
+    "inputs", [{"SOURCE_TAG": "latest-ppu"}, {"SOURCE_TAG": "dev-sail"}, {"VERSION": "0.1.2+v0.1.0"}]
+)
 def test_invalid_input_stops_before_registry_access(promote, tmp_path, inputs):
     assert promote(**inputs).returncode != 0
     assert not (tmp_path / "calls").exists()

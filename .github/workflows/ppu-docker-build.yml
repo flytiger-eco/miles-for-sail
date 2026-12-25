@@ -25,7 +25,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check Docker changes and SAIL image inputs
+      - name: Check Docker changes and PPU image inputs
         id: inputs
         shell: bash
         env:
@@ -39,8 +39,8 @@ jobs:
           fi
           build=true
           if git rev-parse --verify --quiet "${base}^{commit}" >/dev/null && git diff --quiet "$base" HEAD -- docker/; then
-            before=$(python3 docker/image_inputs.py --variant sail --rev "$base")
-            after=$(python3 docker/image_inputs.py --variant sail --rev HEAD)
+            before=$(python3 docker/image_inputs.py --variant ppu --rev "$base")
+            after=$(python3 docker/image_inputs.py --variant ppu --rev HEAD)
             if [[ $before == "$after" ]]; then
               build=false
             fi
@@ -75,7 +75,7 @@ jobs:
       - name: Install the image builder dependency
         run: python -m pip install typer
 
-      - name: Log in to the SAIL base image registry
+      - name: Log in to the PPU base image registry
         env:
           REGISTRY_USER: ${{ secrets.BASE_REGISTRY_USERNAME }}
         if: env.REGISTRY_USER != ''
@@ -100,7 +100,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_IMAGE: ${{ steps.ghcr.outcome == 'success' }}
         run: |
-          options=(--variant sail --image-repo "ghcr.io/${GITHUB_REPOSITORY,,}")
+          options=(--variant ppu --image-repo "ghcr.io/${GITHUB_REPOSITORY,,}")
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             options+=(--image-tag dev)
           else
@@ -124,6 +124,6 @@ jobs:
       packages: read
     uses: ./.github/workflows/ppu-training.yml
     with:
-      image_tag: ${{ needs.build.result == 'success' && format('pr-{0}-sail', github.event.pull_request.number) || 'dev-sail' }}
+      image_tag: ${{ needs.build.result == 'success' && format('pr-{0}-ppu', github.event.pull_request.number) || 'dev-ppu' }}
     secrets:
       PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}

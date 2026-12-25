@@ -43,7 +43,7 @@ jobs:
       - name: Resolve the PPU image by digest
         id: resolve
         shell: bash
-        run: bash .github/actions/resolve-dependency-refs/resolve-ppu-image.sh dev-sail
+        run: bash .github/actions/resolve-dependency-refs/resolve-ppu-image.sh dev-ppu
 
   smoke:
     needs: image

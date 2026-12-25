@@ -1,6 +1,6 @@
 # doc-dev: docs/developer/ci/02-docker-build.md
-# Build the Zhenwu M890 image from the repository root with --variant sail or ppu.
-#       python docker/build.py --variant sail --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
+# Build the Zhenwu M890 image from the repository root with --variant ppu.
+#       python docker/build.py --variant ppu --image-tag dev --image-repo ghcr.io/flytiger-eco/miles-for-sail
 #
 # Patch SGLang for dual GEMM, speculative sampling, activation math, JIT flags and FP4 conversion.
 # This torch 2.13 image supports Megatron training. TorchTitan requires torch >=2.14.
@@ -38,7 +38,7 @@ COPY docker/sail_patch/ /tmp/sglang-patches/
 
 # megatron model_scripts prepare_cmd shells out to rsync even for same-path
 # no-op syncs; the base image does not ship it.
-RUN apt-get update && apt-get install -y --no-install-recommends rsync && \
+RUN apt-get update && apt-get install -y --no-install-recommends rsync wget && \
     rm -rf /var/lib/apt/lists/*
 
 # ====================================== Install sglang-miles and Megatron-LM ============================

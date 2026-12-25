@@ -60,10 +60,10 @@ INPUT_GLOBS_BY_HARDWARE = {
         "docker/Dockerfile.tpu.dockerignore",
         "docker/tpu_patch/*",
     ),
-    "sail": (
+    "ppu": (
         "docker/install-msc.sh",
-        "docker/Dockerfile.sail",
-        "docker/Dockerfile.sail.dockerignore",
+        "docker/Dockerfile.ppu",
+        "docker/Dockerfile.ppu.dockerignore",
         "docker/sail_patch/*",
         "packages/miles-gpu-delta/pyproject.toml",
         "docker/patch/fla_kda_hoist_next_power_of_2.patch",
@@ -77,8 +77,7 @@ HARDWARE_BY_VARIANT = {
     **dict.fromkeys(("cu13", "cu13-x86", "cu13-aarch64", "rubin"), "cuda"),
     **dict.fromkeys(("rocm724-mi35x", "rocm10-mi35x", "rocm10-mi30x", "rocm10-mi35x-pr"), "rocm"),
     "tpu": "tpu",
-    "sail": "sail",
-    "ppu": "sail",
+    "ppu": "ppu",
 }
 
 LABEL_KEY = "miles.image-inputs"
