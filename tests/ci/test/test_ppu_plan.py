@@ -92,7 +92,8 @@ def test_path_owner_only_redirects_the_synchronous_recipe(registrations):
     args = registrations, saturday.cadence, saturday.raw_labels, saturday.skipped_stages
     selected = ppu_fast.plan_cases(*args)
     owned = ppu_fast.plan_cases(*args, path_owned=True)
-    assert {case.test.filename for case in selected if case.route == "training"} == set(ppu_fast.STAGED_INPUTS)
+    runnable = ppu_fast.STAGED_INPUTS.keys() - ppu_fast._PPU_SKIPS.keys()
+    assert {case.test.filename for case in selected if case.route == "training"} == runnable
     assert len(owned) == len(selected)
     assert {(case.test.filename, case.backend): case.route for case in owned} == {
         (case.test.filename, case.backend): "path" if case.test.filename == ppu_fast._GSM8K else case.route

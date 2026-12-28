@@ -35,7 +35,16 @@ def test_qwen_training_selection(monkeypatch, trigger, devices):
     inputs = ci_policy.resolve_workflow_inputs("pull_request", "", json.dumps(trigger.split()))
     cases = ppu_fast.plan_cases(registrations, inputs.cadence, inputs.raw_labels, inputs.skipped_stages)
     assert sorted(case.test.required_gpus for case in cases) == devices
+    selected = {case.test.filename for case in cases}
+    skipped = {case.test.filename for case in cases if case.route == "skipped"}
+    assert skipped == selected & DETERMINISTIC_FILES
+    assert sorted(ppu_fast.select_staged_e2e(cases)) == sorted(selected - skipped)
     for case in cases:
+        if case.test.filename in skipped:
+            assert case.backend == "ray" and "#81" in case.reason
+            with pytest.raises(ValueError, match="#81"):
+                ppu_fast.training_recipe(case.test.filename)
+            continue
         assert (case.route, case.backend) == ("training", "ray")
         assert ppu_fast.training_recipe(case.test.filename) == case.test
 
@@ -51,6 +60,8 @@ def test_qwen_auxiliary_dataset_and_deterministic_inference_scope():
 @pytest.mark.parametrize("filename", sorted(ppu_fast.STAGED_INPUTS))
 def test_only_true_on_policy_forwards_deterministic_flags(monkeypatch, filename):
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    # Exercise the original worker environment even while this file is quarantined.
+    monkeypatch.delitem(ppu_fast._PPU_SKIPS, filename, raising=False)
     recipe = ppu_fast.training_recipe(filename)
     stage, check, launch = Mock(), Mock(), Mock()
     env = {"PPU_UT_ROOT": "/nas_aisw/test"}
