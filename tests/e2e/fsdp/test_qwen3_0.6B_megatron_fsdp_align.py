@@ -1,6 +1,7 @@
 import os
 
 from tests.ci.ci_register import register_cuda_ci, register_rocm_ci
+from tests.utils.dirs import get_test_data_dir, get_test_model_dir
 
 from miles.utils.external_utils import command_utils
 
@@ -15,6 +16,8 @@ register_rocm_ci(
 )
 
 
+MODEL_DIR = get_test_model_dir()
+DATA_DIR = get_test_data_dir()
 MODEL_NAME = "Qwen3-0.6B"
 MODEL_TYPE = "qwen3-0.6B"
 NUM_GPUS = 2
@@ -25,24 +28,26 @@ MEGATRON_PP_SIZE = 1
 
 def prepare():
     U = command_utils.default_config().create_backend()
-    U.exec_command_cpu("mkdir -p /root/models /root/datasets")
-    U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir /root/models/{MODEL_NAME}")
-    U.hf_download_dataset("zhuzilin/dapo-math-17k")
+    if os.environ.get("HF_HUB_OFFLINE") != "1":
+        U.exec_command_cpu(f"mkdir -p {MODEL_DIR} {DATA_DIR}")
+        U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir {MODEL_DIR}/{MODEL_NAME}")
+        U.hf_download_dataset("zhuzilin/dapo-math-17k", data_dir=DATA_DIR)
 
     U.convert_checkpoint(
         model_name=MODEL_NAME,
         megatron_model_type=MODEL_TYPE,
         num_gpus_per_node=NUM_GPUS,
-        dir_dst="/root/models",
+        hf_checkpoint=f"{MODEL_DIR}/{MODEL_NAME}",
+        dir_dst=MODEL_DIR,
     )
 
 
 def execute():
     U = command_utils.default_config().create_backend()
-    ckpt_args = f"--hf-checkpoint /root/models/{MODEL_NAME}/"
+    ckpt_args = f"--hf-checkpoint {MODEL_DIR}/{MODEL_NAME}/"
 
     rollout_args = (
-        "--prompt-data /root/datasets/dapo-math-17k/dapo-math-17k.jsonl "
+        f"--prompt-data {DATA_DIR}/dapo-math-17k/dapo-math-17k.jsonl "
         "--input-key prompt "
         "--label-key label "
         "--apply-chat-template "
@@ -129,7 +134,7 @@ def execute():
         U.execute_train(
             train_args=train_args
             + (
-                f"--ref-load /root/models/{MODEL_NAME}_torch_dist "
+                f"--ref-load {MODEL_DIR}/{MODEL_NAME}_torch_dist "
                 f"--tensor-model-parallel-size {MEGATRON_TP_SIZE} "
                 "--sequence-parallel "
                 f"--pipeline-model-parallel-size {MEGATRON_PP_SIZE} "

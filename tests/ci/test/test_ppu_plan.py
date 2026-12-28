@@ -53,6 +53,7 @@ def _native_selection(registrations, inputs):
         "run-ci-precision run-ci-fsdp",
         "run-ci-sglang",
         "run-ci-ckpt",
+        "run-ci-fsdp run-ci-weight-update",
         "run-ci-long",
         "run-ci-short run-ci-mooncake",
         "nightly",
@@ -208,3 +209,22 @@ def test_checkpoint_scripts_use_isolated_two_device_jobs(registrations, monkeypa
         assert recipe.required_gpus == 2
         assert ppu_fast.STAGED_INPUTS[filename] == ("Qwen3-0.6B", "dapo-math-17k")
         assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-ckpt"], [recipe.suite])
+
+
+@pytest.mark.parametrize(
+    "label,filename,devices,dataset",
+    [
+        ("fsdp", "test_qwen3_0.6B_megatron_fsdp_align.py", 2, "dapo-math-17k"),
+        ("weight-update", "test_qwen3_0.6B_fsdp_disk_delta.py", 4, "gsm8k"),
+    ],
+)
+def test_fsdp_staged_inputs_and_device_counts(registrations, monkeypatch, label, filename, devices, dataset):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    path = f"tests/e2e/fsdp/{filename}"
+    labels = [f"run-ci-{label}"]
+    cases = ppu_fast.plan_cases(registrations, "regular", labels, [])
+    assert ppu_fast.select_staged_e2e(cases).count(path) == 1
+    recipe = ppu_fast.training_recipe(path)
+    assert recipe.required_gpus == devices
+    assert ppu_fast.STAGED_INPUTS[path] == ("Qwen3-0.6B", dataset)
+    assert not ppu_fast.plan_cases([recipe], "regular", labels, [recipe.suite])
