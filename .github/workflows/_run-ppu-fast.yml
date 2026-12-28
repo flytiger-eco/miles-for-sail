@@ -83,7 +83,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    uses: ./.github/workflows/ppu-training.yml
+    uses: ./.github/workflows/_run-ppu-training.yml
     with:
       image_tag: dev-ppu
       test_file: ${{ matrix.file }}

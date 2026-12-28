@@ -1,166 +1,89 @@
 name: PPU GSM8K training
 
 on:
-  workflow_call:
-    inputs:
-      test_file:
-        type: string
-        default: ''
-      image_tag:
-        type: string
-        required: true
-    secrets:
-      PPU_UT_ROOT_AISW:
-        required: true
   workflow_dispatch:
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.test_file }}
-  cancel-in-progress: true
+permissions:
+  contents: read
+  packages: read
 
 jobs:
-  image:
-    # Keep fork code off the cluster and its shared storage.
-    if: >-
-      github.repository == 'flytiger-eco/miles-for-sail' &&
-      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-       (github.event_name == 'schedule' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
-       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+  build:
+    if: github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/v0.2.1'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 180
     permissions:
       contents: read
-      packages: read
+      packages: write
     outputs:
-      ref: ${{ steps.resolve.outputs.ref }}
-      file: ${{ steps.recipe.outputs.file }}
-      devices: ${{ steps.recipe.outputs.devices }}
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Validate the training file before allocating devices
-        id: recipe
-        env:
-          TEST_FILE: ${{ inputs.test_file }}
+
+      - name: Validate the PPU release lock
+        id: lock
+        shell: bash
         run: |
-          python - <<'PYTHON' >> "$GITHUB_OUTPUT"
-          import os
-          from tests.ci.ppu_fast import training_recipe
-          recipe = training_recipe(os.environ["TEST_FILE"])
-          print(f"file={recipe.filename}")
-          print(f"devices={recipe.required_gpus}")
-          PYTHON
+          jq -esr --arg branch "release/$GITHUB_REF_NAME" '
+            select(length == 1) | .[0] |
+            select(.release_branch == $branch and
+                   .sglang_repo == "sgl-project/sglang" and .megatron_repo == "radixark/Megatron-LM" and
+                   (.sglang_commit | test("^[0-9a-f]{40}\\z")) and
+                   (.megatron_commit | test("^[0-9a-f]{40}\\z"))) |
+            "sglang=\(.sglang_commit)\nmegatron=\(.megatron_commit)"
+          ' .github/scripts/ppu/release-lock.json >> "$GITHUB_OUTPUT" || {
+            echo "::error::Expected a matching PPU release lock with two full commit SHAs"
+            exit 1
+          }
+
+      - name: Compute the PPU image input label
+        id: inputs
+        shell: bash
+        run: |
+          hash=$(python3 docker/image_inputs.py --variant ppu --rev HEAD)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-ppu-build
+        with:
+          registry_username: ${{ secrets.BASE_REGISTRY_USERNAME }}
+          registry_password: ${{ secrets.BASE_REGISTRY_PASSWORD }}
+
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Resolve the PPU image by digest
-        id: resolve
-        shell: bash
-        env:
-          TAG: ${{ inputs.image_tag || 'dev-ppu' }}
-        run: bash .github/actions/resolve-dependency-refs/resolve-ppu-image.sh "$TAG"
+
+      - name: Build and publish the locked Zhenwu-M890 image
+        id: publish
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.ppu
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/${{ github.repository }}:${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}-ppu
+          build-args: |
+            SGLANG_COMMIT=${{ steps.lock.outputs.sglang }}
+            MEGATRON_COMMIT=${{ steps.lock.outputs.megatron }}
+          labels: |
+            miles.image-inputs=${{ steps.inputs.outputs.hash }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
   train:
-    needs: image
-    runs-on: k8s-runner-group-cpu-flytiger
-    container: ghcr.io/actions/actions-runner:latest
-    timeout-minutes: 70
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Train Qwen2.5-0.5B-Instruct on GSM8K
-        uses: flytiger-eco/shared-workflows/cluster-task@66338b3ca51e5042e46be4a0de1d9a5528eeb7ae
-        with:
-          namespace: ppu-sched
-          node_selector: board-type=ZW-M890P
-          nnodes: 0
-          nproc_per_node: ${{ needs.image.outputs.devices }}
-          image: ${{ needs.image.outputs.ref }}
-          timeout_minutes: 60
-          extra_env: PPU_UT_ROOT=${{ secrets.PPU_UT_ROOT_AISW }}
-          command: |
-            set -euo pipefail
-            cd "$SOURCE_DIR"
-            git config --global --add safe.directory "$PWD"
-            export PYTHONPATH="$PWD:${PYTHONPATH:-}"
-            export HF_HUB_OFFLINE=1 MILES_SCRIPT_GRACEFUL_RAY_STOP=1
-            export no_proxy="127.0.0.1,localhost,${POD_IP},${no_proxy:-${NO_PROXY:-}}"
-            export NO_PROXY="$no_proxy"
-            export MILES_SCRIPT_EXTRA_ENV_VARS='{"HF_HUB_OFFLINE":"1","SGLANG_MEMORY_SAVER_CUDA_GRAPH":"false"}'
+    needs: build
+    uses: ./.github/workflows/_run-ppu-training.yml
+    with:
+      release_digest: ${{ needs.build.outputs.digest }}
+    secrets:
+      PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}
 
-            # Stage only the inputs. Keep the shared NAS path out of the test's logs.
-            mountpoint -q /nas_aisw || { echo "Missing NAS mount"; exit 1; }
-            # NAS tool errors can include private directories, even when the root is masked.
-            nas() {
-              "$@" 2>/dev/null || { echo "NAS operation failed ($1)" >&2; return 1; }
-            }
-            root=$(nas realpath -m "${PPU_UT_ROOT:?}")
-            unset PPU_UT_ROOT
-            [[ $root == /nas_aisw/* ]] || { echo "Invalid PPU_UT_ROOT"; exit 1; }
-            # A hostPath mount can be empty on a node without the shared filesystem.
-            # Never create the migrated root on such a node.
-            [[ -d $root && -r $root && -x $root ]] || { echo "NAS input directory missing or inaccessible"; exit 1; }
-            work=$(mktemp -d)
-            trap 'rm -rf -- "$work"' EXIT
-            export MILES_SCRIPT_MODEL_DIR="$work" MILES_SCRIPT_DATA_DIR="$work"
-
-            # Report both manifests before a failed model download can hide dataset misses.
-            check_inputs() {
-              local name=${1##*/} cache file
-              shift
-              cache=$(nas find "$root" -type d -name "$name") || return 1
-              [[ $cache != *$'\n'* ]] || { echo "Ambiguous NAS cache for $name" >&2; return 1; }
-              cache=${cache:-"$root/$name"}
-              [[ ! -L $cache ]] || { echo "Unexpected symlink for $name" >&2; return 1; }
-              for file in "$@"; do
-                [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file" >&2; return 1; }
-                if [[ -f $cache/$file ]]; then
-                  echo "NAS HIT $file" >&2
-                else
-                  echo "NAS MISS $file" >&2
-                fi
-              done
-              printf '%s\n' "$cache"
-            }
-
-            stage_inputs() {
-              local cache=$1 kind=$2 repo=$3 revision=$4 name=${3##*/} file
-              local -a missing=()
-              shift 4
-              nas mkdir -p "$cache" "$work/$name"
-              for file in "$@"; do
-                [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file"; exit 1; }
-                if [[ -f $cache/$file ]]; then
-                  nas cp "$cache/$file" "$work/$name/"
-                else
-                  missing+=("$file")
-                fi
-              done
-              if (( ${#missing[@]} )); then
-                HF_HUB_OFFLINE=0 hf download "$repo" "${missing[@]}" --repo-type "$kind" \
-                  --revision "$revision" --local-dir "$work/$name"
-                nas rsync -r --ignore-existing --exclude=.cache "$work/$name/" "$cache/"
-              fi
-            }
-
-            model=Qwen/Qwen2.5-0.5B-Instruct
-            dataset=zhuzilin/gsm8k
-            model_files=(config.json generation_config.json merges.txt model.safetensors tokenizer.json tokenizer_config.json vocab.json)
-            data_files=(train.parquet test.parquet)
-            model_cache=$(check_inputs "$model" "${model_files[@]}")
-            data_cache=$(check_inputs "$dataset" "${data_files[@]}")
-            stage_inputs "$model_cache" model "$model" 7ae557604adf67be50417f59c2c2f167def9a775 "${model_files[@]}"
-            stage_inputs "$data_cache" dataset "$dataset" 0cbd9f31d91ac21a7613dcbc7fef992adac459ae "${data_files[@]}"
-
-            echo "Testing ${{ github.sha }} on ${{ needs.image.outputs.devices }} PPUs"
-            python3 -c 'from tests.ci.ppu_fast import check_devices; check_devices(${{ needs.image.outputs.devices }})'
-            python3 -u "${{ needs.image.outputs.file }}"
+  main:
+    if: github.repository == 'flytiger-eco/miles-for-sail' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/_run-ppu-training.yml
+    with:
+      image_tag: dev-ppu
+    secrets:
+      PPU_UT_ROOT_AISW: ${{ secrets.PPU_UT_ROOT_AISW }}
