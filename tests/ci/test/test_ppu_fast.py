@@ -271,7 +271,7 @@ def test_ppu_baseline_precedes_all_tags(tmp_path, workflow, job, step_id):
     script = directory / "resolve-ppu-image.sh"
     (tmp_path / script).write_bytes((root / script).read_bytes())
     digest = "sha256:" + "a" * 64
-    (tmp_path / directory / "sail-ci.json").write_text(json.dumps({"ppu_digest": digest}))
+    (tmp_path / directory / "ppu-ci.json").write_text(json.dumps({"ppu_digest": digest}))
     repo = "flytiger-eco/miles-for-sail"
     output = tmp_path / "output"
     stub = """
@@ -307,7 +307,7 @@ def test_cpu_baseline_is_downstream_only_and_respects_overrides(tmp_path):
     path = Path(__file__).resolve().parents[3] / ".github/actions/resolve-dependency-refs/action.yml"
     resolver = yaml.safe_load(path.read_text())["runs"]["steps"][0]["run"]
     baseline = {"sglang_commit": "a" * 40, "megatron_commit": "b" * 40}
-    (tmp_path / "sail-ci.json").write_text(json.dumps(baseline))
+    (tmp_path / "ppu-ci.json").write_text(json.dumps(baseline))
     output = tmp_path / "output"
 
     def resolve(repo="flytiger-eco/miles-for-sail", megatron=""):
