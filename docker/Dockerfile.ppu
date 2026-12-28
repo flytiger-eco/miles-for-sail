@@ -236,6 +236,17 @@ RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
     pip install --no-deps --index-url "$SAIL_PIP_INDEX" 'apache-tvm-ffi==0.1.11' && \
     python3 -c 'from inspect import signature; from tvm_ffi.utils.kwargs_wrapper import make_kwargs_wrapper; assert "map_dataclass_to_tuple" in signature(make_kwargs_wrapper).parameters'
 
+# The AVQA wheel is built for the base image's torch 2.13 ABI. FlashQLA
+# uses the TileLang build above and probes the device at import time.
+RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
+    set -eu; \
+    audio_wheel=torchaudio-2.11.0+cu130torch2.13.0ubuntu2404ce-cp312-cp312-linux_x86_64.whl; \
+    curl -fsSL --retry 3 -o "/tmp/$audio_wheel" "${SAIL_PIP_INDEX%/api/pypi/pypi_index/simple}/pypi_generic/torchaudio/2.11.0%2Bv0.1.0.ppu2.2.0/$audio_wheel"; \
+    printf '%s  %s\n' 3ac71c4cd60d429a10185ee0c884f2b1f75fd46ecc0db5b9fcd9c0ba728e5f25 "/tmp/$audio_wheel" | sha256sum -c -; \
+    python3 -m pip install --no-deps --index-url "$SAIL_PIP_INDEX" "/tmp/$audio_wheel" 'flash-qla==0.1.4'; \
+    rm -f "/tmp/$audio_wheel"; \
+    python3 -c 'from importlib.util import find_spec; import torchaudio.functional; assert find_spec("flash_qla") is not None'
+
 # cuda-bindings is installed without dependencies above.
 RUN --mount=type=cache,id=miles-sail-pip,target=/root/.cache/pip \
     pip install --index-url "$SAIL_PIP_INDEX" "cuda-pathfinder==1.9.1"
