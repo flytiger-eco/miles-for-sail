@@ -45,9 +45,9 @@ runs:
           [ -z "$SGLANG_PR" ] && SGLANG_PR="$LOCK_SGLANG"
           [ -z "$MEGATRON_PR" ] && MEGATRON_PR="$LOCK_MEGATRON"
           echo "release-lock.json present: sglang=$LOCK_SGLANG megatron=$LOCK_MEGATRON"
-        elif [[ "${GITHUB_REPOSITORY:-}" == flytiger-eco/miles-for-sail && -f "$GITHUB_ACTION_PATH/sail-ci.json" ]]; then
+        elif [[ "${GITHUB_REPOSITORY:-}" == flytiger-eco/miles-for-sail && -f "$GITHUB_ACTION_PATH/ppu-ci.json" ]]; then
           # Temporary #72 defaults. Explicit overrides and release locks retain precedence.
-          baseline="$GITHUB_ACTION_PATH/sail-ci.json"
+          baseline="$GITHUB_ACTION_PATH/ppu-ci.json"
           if [[ -z "$SGLANG_PR" ]]; then
             SGLANG_PR=$(jq -er '.sglang_commit | select(test("^[0-9a-f]{40}$"))' "$baseline")
           fi

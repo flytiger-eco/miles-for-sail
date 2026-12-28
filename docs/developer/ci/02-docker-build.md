@@ -104,7 +104,7 @@ TPU does not use this priority; see [TPU](/developer/ci/platforms/tpu#environmen
 
 Same-repository PR builds publish `pr-<number>-ppu` to `ghcr.io/<owner>/<repo>` (lowercase). Each successful rebuild updates that PR's tag. Fork PRs and PR runs triggered by Dependabot only build the image. A qualifying push to `main` publishes `dev-ppu` and `dev-ppu-<YYYYMMDDHHMM>`.
 
-During the [CI rollout](https://github.com/flytiger-eco/miles-for-sail/issues/72), the [shared baseline](https://github.com/flytiger-eco/miles-for-sail/blob/main/.github/actions/resolve-dependency-refs/sail-ci.json) supplies default CPU dependency commits and the required PPU image digest. Explicit CPU refs and release locks keep precedence. Fast tests, single-file PPU runs, smoke and training require that digest to be available before device allocation. Builds still publish candidate images independently. A passing baseline test only verifies the pinned image.
+During the [CI rollout](https://github.com/flytiger-eco/miles-for-sail/issues/72), the [shared baseline](https://github.com/flytiger-eco/miles-for-sail/blob/v0.2.1/.github/actions/resolve-dependency-refs/ppu-ci.json) supplies default CPU dependency commits and the required PPU image digest. Explicit CPU refs and release locks keep precedence. Fast tests, single-file PPU runs, smoke and training require that digest to be available before device allocation. Builds still publish candidate images independently. A passing baseline test only verifies the pinned image.
 
 Once all CI changes have merged and the first `dev-ppu` image is available, removing the baseline file resumes tracking the dependency branches and selecting images as follows.
 
