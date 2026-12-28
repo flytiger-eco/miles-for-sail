@@ -77,6 +77,10 @@ Use `run-ci-sglang` for the Qwen3-0.6B chat input equivalence and attention-DP r
 
 Use `run-ci-ckpt` to test checkpoint save and resume with and without the checkpoint service. Each Qwen3-0.6B test uses DAPO and a separate two-PPU job.
 
+Use `run-ci-fsdp` to compare Qwen3-0.6B gradient norms between FSDP and Megatron on two PPUs with DAPO. Use `run-ci-weight-update` to test FSDP disk-delta updates on four PPUs with GSM8K.
+
+Use `run-ci-lora` or `run-ci-model-scripts` for native LoRA and `run-ci-short` or `run-ci-eval` for SFT snapshot evaluation. `run-ci-megatron` selects both Qwen3-0.6B tests. Each runs on two PPUs with GSM8K.
+
 Select both RPC stores with `run-ci-rpc-comm` or `run-ci-short`. Only the Mooncake variant also matches `run-ci-mooncake`. Each RPC test reserves eight devices and uses the upstream two-device training layout.
 
 The broader `run-ci-image` and `run-ci-all` scopes include all of these tests. Compact rollout, the two SGLang configuration tests and the SGLang teacher test require nightly scope. The planner lists selected file and backend pairs awaiting PPU support as `PPU_PENDING` without allocating devices for them. Training runs separately from fast tests. If a PR into `main` changes [training inputs](/developer/ci/02-docker-build#zhenwu-m890-image-ci), the Docker workflow handles the synchronous test once. Additional selected training files still run in PR Test, one at a time.

@@ -194,4 +194,11 @@ jobs:
 
             echo "Testing ${{ github.sha }} on ${{ needs.image.outputs.devices }} PPUs"
             python3 -c 'from tests.ci.ppu_fast import check_devices; check_devices(${{ needs.image.outputs.devices }})'
-            python3 -u "${{ needs.image.outputs.file }}"
+            test_file="${{ needs.image.outputs.file }}"
+            if [[ $test_file == tests/e2e/sglang/test_chat_input_ids_equivalence.py ]]; then
+              # Keep deterministic inference on Triton. The PPU FlashInfer wheel lacks
+              # batch_invariant and DeepGEMM does not support this BF16 NN layout.
+              export SGLANG_ENABLE_DETERMINISTIC_FLASHINFER_BI_KERNELS=0
+              export SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM=0
+            fi
+            python3 -u "$test_file"
