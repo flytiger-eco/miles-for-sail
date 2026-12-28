@@ -176,6 +176,25 @@ def test_sglang_uses_qwen3_and_stages_gsm8k_only_for_routing(registrations, monk
         assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-ckpt"], [])
 
 
+def test_qwen3_lora_and_sft_use_staged_gsm8k(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    lora = "tests/e2e/megatron/model_scripts/test_qwen3_0_6b_lora_native_ci.py"
+    sft = "tests/e2e/short/test_qwen3_0.6B_sft_snapshot_eval.py"
+    recipes = [ppu_fast.training_recipe(filename) for filename in (lora, sft)]
+    for recipe in recipes:
+        assert recipe.required_gpus == 2
+        assert ppu_fast.STAGED_INPUTS[recipe.filename] == ("Qwen3-0.6B", "gsm8k")
+    for label, expected in {
+        "lora": {lora},
+        "model-scripts": {lora},
+        "eval": {sft},
+        "short": {sft},
+        "megatron": {lora, sft},
+    }.items():
+        cases = ppu_fast.plan_cases(recipes, "regular", [f"run-ci-{label}"], [])
+        assert set(ppu_fast.select_staged_e2e(cases)) == expected
+
+
 def test_checkpoint_scripts_use_isolated_two_device_jobs(registrations, monkeypatch):
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     expected = {

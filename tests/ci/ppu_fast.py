@@ -76,8 +76,10 @@ STAGED_INPUTS = {
     **dict.fromkeys(_GSM8K_FILES, ("Qwen2.5-0.5B-Instruct", "gsm8k")),
     "tests/e2e/ckpt/test_qwen3_0.6B_checkpoint_service.py": ("Qwen3-0.6B", "dapo-math-17k"),
     "tests/e2e/ckpt/test_qwen3_0.6B_ckpt.py": ("Qwen3-0.6B", "dapo-math-17k"),
+    "tests/e2e/megatron/model_scripts/test_qwen3_0_6b_lora_native_ci.py": ("Qwen3-0.6B", "gsm8k"),
     "tests/e2e/sglang/test_chat_input_ids_equivalence.py": ("Qwen3-0.6B", ""),
     "tests/e2e/sglang/test_dp_aware_routing.py": ("Qwen3-0.6B", "gsm8k"),
+    "tests/e2e/short/test_qwen3_0.6B_sft_snapshot_eval.py": ("Qwen3-0.6B", "gsm8k"),
 }
 
 
