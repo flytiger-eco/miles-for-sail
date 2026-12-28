@@ -4,6 +4,7 @@ import time
 import urllib.request
 
 from tests.ci.ci_register import register_cuda_ci, register_rocm_ci
+from tests.utils.dirs import get_test_data_dir, get_test_model_dir
 
 from miles.utils.external_utils import command_utils
 
@@ -19,6 +20,8 @@ register_rocm_ci(est_time=300, suite="stage-c-4-gpu-mi350", labels=["short"], ni
 
 TIGHT_DEVICE_MEMORY = command_utils.get_bool_env_var("MILES_TEST_TIGHT_DEVICE_MEMORY", "1")
 
+MODEL_DIR = get_test_model_dir()
+DATA_DIR = get_test_data_dir()
 MODEL_NAME = "Qwen2.5-0.5B-Instruct"
 MODEL_TYPE = "qwen2.5-0.5B"
 NUM_GPUS = 4
@@ -30,9 +33,9 @@ TEACHER_PORT = 13141
 
 def prepare():
     U = command_utils.default_config().create_backend()
-    U.exec_command_cpu("mkdir -p /root/models /root/datasets")
-    U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir /root/models/{MODEL_NAME}")
-    U.hf_download_dataset("zhuzilin/gsm8k")
+    U.exec_command_cpu(f"mkdir -p {MODEL_DIR} {DATA_DIR}")
+    U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir {MODEL_DIR}/{MODEL_NAME}")
+    U.hf_download_dataset("zhuzilin/gsm8k", data_dir=DATA_DIR)
 
 
 def _get_gpu_split():
@@ -57,7 +60,7 @@ def _launch_teacher_server(teacher_gpu: str):
                 "-m",
                 "sglang.launch_server",
                 "--model-path",
-                f"/root/models/{MODEL_NAME}",
+                f"{MODEL_DIR}/{MODEL_NAME}",
                 "--host",
                 "0.0.0.0",
                 "--port",
@@ -105,10 +108,10 @@ def execute():
         teacher_process = _launch_teacher_server(teacher_gpu)
 
     try:
-        ckpt_args = f"--hf-checkpoint /root/models/{MODEL_NAME}/ " f"--ref-load /root/models/{MODEL_NAME}/ "
+        ckpt_args = f"--hf-checkpoint {MODEL_DIR}/{MODEL_NAME}/ " f"--ref-load {MODEL_DIR}/{MODEL_NAME}/ "
 
         rollout_args = (
-            "--prompt-data /root/datasets/gsm8k/train.parquet "
+            f"--prompt-data {DATA_DIR}/gsm8k/train.parquet "
             "--input-key messages "
             "--label-key label "
             "--apply-chat-template "
@@ -123,7 +126,7 @@ def execute():
         )
 
         eval_args = (
-            "--eval-prompt-data gsm8k /root/datasets/gsm8k/test.parquet "
+            f"--eval-prompt-data gsm8k {DATA_DIR}/gsm8k/test.parquet "
             "--n-samples-per-eval-prompt 1 "
             "--eval-max-response-len 1024 "
             "--eval-top-k 1 "
