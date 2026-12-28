@@ -167,13 +167,22 @@ jobs:
             model_cache=$(check_inputs "$model" "${model_files[@]}")
             dataset="${{ needs.image.outputs.dataset }}"
             if [[ -n $dataset ]]; then
-              [[ $dataset == gsm8k ]] || { echo "Unsupported dataset"; exit 1; }
-              data_files=(train.parquet test.parquet)
+              case "$dataset" in
+                gsm8k)
+                  data_revision=0cbd9f31d91ac21a7613dcbc7fef992adac459ae
+                  data_files=(train.parquet test.parquet)
+                  ;;
+                dapo-math-17k)
+                  data_revision=2e65612930298bde4c5d58fd97b3f23a483aaff9
+                  data_files=(dapo-math-17k.jsonl)
+                  ;;
+                *) echo "Unsupported dataset"; exit 1 ;;
+              esac
               data_cache=$(check_inputs "$dataset" "${data_files[@]}")
             fi
             stage_inputs "$model_cache" model "$model" "$revision" "${model_files[@]}"
             if [[ -n $dataset ]]; then
-              stage_inputs "$data_cache" dataset "zhuzilin/$dataset" 0cbd9f31d91ac21a7613dcbc7fef992adac459ae "${data_files[@]}"
+              stage_inputs "$data_cache" dataset "zhuzilin/$dataset" "$data_revision" "${data_files[@]}"
             fi
             export SGLANG_E2E_MODEL_PATH="$work/${model##*/}"
 

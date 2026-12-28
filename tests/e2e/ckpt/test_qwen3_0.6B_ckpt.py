@@ -1,6 +1,7 @@
 import os
 
 from tests.ci.ci_register import register_cuda_ci, register_rocm_ci
+from tests.utils.dirs import get_test_data_dir, get_test_model_dir
 
 from miles.utils.external_utils import command_utils
 
@@ -11,6 +12,8 @@ register_rocm_ci(est_time=1500, suite="stage-c-2-gpu-mi350", labels=["ckpt"])
 
 ENABLE_EVAL = bool(int(os.environ.get("MILES_TEST_ENABLE_EVAL", "1")))
 
+MODEL_DIR = get_test_model_dir()
+DATA_DIR = get_test_data_dir()
 MODEL_NAME = "Qwen3-0.6B"
 MODEL_TYPE = "qwen3-0.6B"
 NUM_GPUS = 2
@@ -29,20 +32,25 @@ def _get_latest_checkpointed_iteration() -> int:
 
 def prepare():
     U = command_utils.default_config().create_backend()
-    U.exec_command_cpu("mkdir -p /root/models /root/datasets")
-    U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir /root/models/{MODEL_NAME}")
+    if os.environ.get("HF_HUB_OFFLINE") != "1":
+        U.exec_command_cpu(f"mkdir -p {MODEL_DIR} {DATA_DIR}")
+        U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir {MODEL_DIR}/{MODEL_NAME}")
+        U.hf_download_dataset("zhuzilin/dapo-math-17k", data_dir=DATA_DIR)
+        U.hf_download_dataset("zhuzilin/aime-2024", data_dir=DATA_DIR)
     U.exec_command_cpu(f"rm -rf {SAVE_DIR}")
-    U.hf_download_dataset("zhuzilin/dapo-math-17k")
-    U.hf_download_dataset("zhuzilin/aime-2024")
 
     U.convert_checkpoint(
-        model_name=MODEL_NAME, megatron_model_type=MODEL_TYPE, num_gpus_per_node=NUM_GPUS, dir_dst="/root/models"
+        model_name=MODEL_NAME,
+        megatron_model_type=MODEL_TYPE,
+        num_gpus_per_node=NUM_GPUS,
+        hf_checkpoint=f"{MODEL_DIR}/{MODEL_NAME}",
+        dir_dst=MODEL_DIR,
     )
 
 
 def execute(mode: str = "", ckpt_step: int | None = None, checkpointer_args: str = ""):
     U = command_utils.default_config().create_backend()
-    ckpt_args = f"--hf-checkpoint /root/models/{MODEL_NAME}/ " f"--ref-load /root/models/{MODEL_NAME}_torch_dist "
+    ckpt_args = f"--hf-checkpoint {MODEL_DIR}/{MODEL_NAME}/ --ref-load {MODEL_DIR}/{MODEL_NAME}_torch_dist "
     ckpt_args += checkpointer_args
     if mode == "save":
         ckpt_args += f"--save {SAVE_DIR} "
@@ -58,7 +66,7 @@ def execute(mode: str = "", ckpt_step: int | None = None, checkpointer_args: str
         ckpt_args += "--low-memory-resume "
 
     rollout_args = (
-        "--prompt-data /root/datasets/dapo-math-17k/dapo-math-17k.jsonl "
+        f"--prompt-data {DATA_DIR}/dapo-math-17k/dapo-math-17k.jsonl "
         "--input-key prompt "
         "--label-key label "
         "--apply-chat-template "

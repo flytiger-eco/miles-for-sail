@@ -52,6 +52,7 @@ def _native_selection(registrations, inputs):
         "run-ci-all run-on-kubernetes run-on-ray",
         "run-ci-precision run-ci-fsdp",
         "run-ci-sglang",
+        "run-ci-ckpt",
         "run-ci-short run-ci-mooncake",
         "nightly",
         *ci_policy.SCHEDULE_POLICIES,
@@ -171,3 +172,18 @@ def test_sglang_uses_qwen3_and_stages_gsm8k_only_for_routing(registrations, monk
         assert recipe.required_gpus == 2
         assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-sglang"], [recipe.suite])
         assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-ckpt"], [])
+
+
+def test_checkpoint_scripts_use_isolated_two_device_jobs(registrations, monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    expected = {
+        "tests/e2e/ckpt/test_qwen3_0.6B_checkpoint_service.py",
+        "tests/e2e/ckpt/test_qwen3_0.6B_ckpt.py",
+    }
+    cases = ppu_fast.plan_cases(registrations, "regular", ["run-ci-ckpt"], [])
+    assert sorted(ppu_fast.select_staged_e2e(cases)) == sorted(expected)
+    for filename in expected:
+        recipe = ppu_fast.training_recipe(filename)
+        assert recipe.required_gpus == 2
+        assert ppu_fast.STAGED_INPUTS[filename] == ("Qwen3-0.6B", "dapo-math-17k")
+        assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-ckpt"], [recipe.suite])
