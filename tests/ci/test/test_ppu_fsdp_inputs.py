@@ -2,10 +2,11 @@
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
-from tests.ci import ci_policy, ppu_fast
+from tests.ci import ci_policy, ppu_fast, ppu_staging
 from tests.ci.ci_register import collect_tests, register_cpu_ci
 from tests.ci.ppu_fsdp_inputs import DETERMINISTIC_FILES, FSDP_INPUTS
 
@@ -45,3 +46,28 @@ def test_qwen_auxiliary_dataset_and_deterministic_inference_scope():
         "tests/e2e/fsdp/test_qwen3_4B_fsdp_true_on_policy.py": ("Qwen3-4B", "dapo-math-17k", "aime-2024"),
     }
     assert DETERMINISTIC_FILES == {path for path in FSDP_INPUTS if "true_on_policy" in path}
+
+
+@pytest.mark.parametrize("filename", sorted(ppu_fast.STAGED_INPUTS))
+def test_only_true_on_policy_forwards_deterministic_flags(monkeypatch, filename):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    recipe = ppu_fast.training_recipe(filename)
+    stage, check, launch = Mock(), Mock(), Mock()
+    env = {"PPU_UT_ROOT": "/nas_aisw/test"}
+    monkeypatch.setattr(ppu_staging.os, "environ", env)
+    monkeypatch.setattr(Path, "resolve", lambda path, **kwargs: path)
+    monkeypatch.setattr(ppu_staging, "stage", stage)
+    monkeypatch.setattr(ppu_staging, "check_devices", check)
+    monkeypatch.setattr(ppu_staging.os, "execv", launch)
+    ppu_staging.main(filename)
+    stage.assert_called_once_with(ppu_fast.STAGED_INPUTS[filename], Path("/nas_aisw/test"), Path("/root"))
+    check.assert_called_once_with(recipe.required_gpus)
+    launch.assert_called_once()
+    assert launch.call_args.args[1][-1] == filename
+    assert "PPU_UT_ROOT" not in env
+    worker_env = json.loads(env["MILES_SCRIPT_EXTRA_ENV_VARS"])
+    for key in ("SGLANG_ENABLE_DETERMINISTIC_FLASHINFER_BI_KERNELS", "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM"):
+        if filename in DETERMINISTIC_FILES:
+            assert env[key] == worker_env[key] == "0"
+        else:
+            assert key not in env and key not in worker_env
