@@ -31,7 +31,7 @@ def _select_files(*args):
 
 
 def _select_gsm8k(*args, **kwargs):
-    return ppu_fast.select_gsm8k(ppu_fast.plan_cases(*args, **kwargs))
+    return ppu_fast.select_staged_e2e(ppu_fast.plan_cases(*args, **kwargs))
 
 
 def _test(path, labels, *, devices=1, **kwargs):

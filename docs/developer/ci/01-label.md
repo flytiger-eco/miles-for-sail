@@ -73,6 +73,8 @@ Four distributed E2Es generate their own inputs and run as standalone scripts in
 
 For synchronous and asynchronous two-device Qwen2.5 GSM8K training and the eight-device legacy API test, use `run-ci-short` or `run-ci-mooncake`. Select the four-device asynchronous evaluation with `run-ci-eval`, `run-ci-fully-async` or `run-ci-short`. The two-device colocated test uses `run-ci-fully-async` or `run-ci-short`. Use `run-ci-lora` for the two-device LoRA export test. Use `run-ci-short` for four-device external rollout.
 
+Use `run-ci-sglang` for the Qwen3-0.6B chat input equivalence and attention-DP routing tests. Each reserves two PPUs.
+
 Select both RPC stores with `run-ci-rpc-comm` or `run-ci-short`. Only the Mooncake variant also matches `run-ci-mooncake`. Each RPC test reserves eight devices and uses the upstream two-device training layout.
 
 The broader `run-ci-image` and `run-ci-all` scopes include all of these tests. Compact rollout, the two SGLang configuration tests and the SGLang teacher test require nightly scope. The planner lists selected file and backend pairs awaiting PPU support as `PPU_PENDING` without allocating devices for them. Training runs separately from fast tests. If a PR into `main` changes [training inputs](/developer/ci/02-docker-build#zhenwu-m890-image-ci), the Docker workflow handles the synchronous test once. Additional selected training files still run in PR Test, one at a time.

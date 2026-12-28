@@ -51,6 +51,7 @@ def _native_selection(registrations, inputs):
         "run-ci-all",
         "run-ci-all run-on-kubernetes run-on-ray",
         "run-ci-precision run-ci-fsdp",
+        "run-ci-sglang",
         "run-ci-short run-ci-mooncake",
         "nightly",
         *ci_policy.SCHEDULE_POLICIES,
@@ -77,7 +78,7 @@ def test_plan_matches_native_selection_by_file_and_backend(registrations, trigge
             assert case.route == "fast", filename
         elif filename in ppu_fast._DISTRIBUTED_E2E:
             assert case.route == "distributed", filename
-        elif filename in ppu_fast._GSM8K_FILES:
+        elif filename in ppu_fast.STAGED_INPUTS:
             assert case.route == "training", filename
         else:
             assert case.route == "pending" and case.reason.strip(), filename
@@ -87,7 +88,7 @@ def test_path_owner_only_redirects_the_synchronous_recipe(registrations):
     args = registrations, "nightly", ["nightly"], []
     selected = ppu_fast.plan_cases(*args)
     owned = ppu_fast.plan_cases(*args, path_owned=True)
-    assert {case.test.filename for case in selected if case.route == "training"} == ppu_fast._GSM8K_FILES
+    assert {case.test.filename for case in selected if case.route == "training"} == set(ppu_fast.STAGED_INPUTS)
     assert len(owned) == len(selected)
     assert {(case.test.filename, case.backend): case.route for case in owned} == {
         (case.test.filename, case.backend): "path" if case.test.filename == ppu_fast._GSM8K else case.route
@@ -101,7 +102,7 @@ def test_unvalidated_e2e_does_not_request_a_job(registrations, monkeypatch, tmp_
         for r in registrations
         if r.backend == HWBackend.CUDA
         and r.filename.startswith("tests/e2e/")
-        and r.filename not in ppu_fast._GSM8K_FILES
+        and r.filename not in ppu_fast.STAGED_INPUTS
         and r.filename not in ppu_fast._DISTRIBUTED_E2E
         and not r.disabled
         and not r.nightly
@@ -137,7 +138,7 @@ def test_distributed_e2e_uses_native_script_and_device_count(
 ):
     regs = [r for r in registrations if r.filename in ppu_fast._DISTRIBUTED_E2E]
     cases = ppu_fast.plan_cases(regs, "regular", [f"run-ci-{label}"], [])
-    assert not ppu_fast.select_gsm8k(cases)
+    assert not ppu_fast.select_staged_e2e(cases)
     groups = ppu_fast.select_files(cases)
     assert set(groups) == {devices}
     assert {Path(r.filename).name for r in groups[devices]} == expected
@@ -153,3 +154,20 @@ def test_distributed_e2e_uses_native_script_and_device_count(
     for test in groups[devices]:
         assert ppu_fast.run_file(test, tmp_path / "unused.xml")
     assert calls == [[sys.executable, r.filename] for r in groups[devices]]
+
+
+def test_sglang_uses_qwen3_and_stages_gsm8k_only_for_routing(registrations, monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    chat = "tests/e2e/sglang/test_chat_input_ids_equivalence.py"
+    routing = "tests/e2e/sglang/test_dp_aware_routing.py"
+    cases = ppu_fast.plan_cases(registrations, "regular", ["run-ci-sglang"], [], path_owned=True)
+    assert sorted(ppu_fast.select_staged_e2e(cases)) == [chat, routing]
+    assert not ppu_fast.select_files(cases)
+    assert ppu_fast.STAGED_INPUTS[chat] == ("Qwen3-0.6B", "")
+    assert ppu_fast.STAGED_INPUTS[routing] == ("Qwen3-0.6B", "gsm8k")
+    assert ppu_fast.STAGED_INPUTS[ppu_fast.training_recipe("").filename] == ("Qwen2.5-0.5B-Instruct", "gsm8k")
+    for filename in (chat, routing):
+        recipe = ppu_fast.training_recipe(filename)
+        assert recipe.required_gpus == 2
+        assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-sglang"], [recipe.suite])
+        assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-ckpt"], [])
