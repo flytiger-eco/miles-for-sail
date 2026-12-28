@@ -51,6 +51,10 @@ def _native_selection(registrations, inputs):
         "run-ci-all",
         "run-ci-all run-on-kubernetes run-on-ray",
         "run-ci-precision run-ci-fsdp",
+        "run-ci-sglang",
+        "run-ci-ckpt",
+        "run-ci-fsdp run-ci-weight-update",
+        "run-ci-megatron",
         "run-ci-short run-ci-mooncake",
         "nightly",
         *ci_policy.SCHEDULE_POLICIES,
@@ -77,17 +81,18 @@ def test_plan_matches_native_selection_by_file_and_backend(registrations, trigge
             assert case.route == "fast", filename
         elif filename in ppu_fast._DISTRIBUTED_E2E:
             assert case.route == "distributed", filename
-        elif filename in ppu_fast._GSM8K_FILES:
+        elif filename in ppu_fast.STAGED_INPUTS:
             assert case.route == "training", filename
         else:
             assert case.route == "pending" and case.reason.strip(), filename
 
 
 def test_path_owner_only_redirects_the_synchronous_recipe(registrations):
-    args = registrations, "nightly", ["nightly"], []
+    saturday = ci_policy.resolve_workflow_inputs("schedule", "0 15 * * 6", "[]")
+    args = registrations, saturday.cadence, saturday.raw_labels, saturday.skipped_stages
     selected = ppu_fast.plan_cases(*args)
     owned = ppu_fast.plan_cases(*args, path_owned=True)
-    assert {case.test.filename for case in selected if case.route == "training"} == ppu_fast._GSM8K_FILES
+    assert {case.test.filename for case in selected if case.route == "training"} == set(ppu_fast.STAGED_INPUTS)
     assert len(owned) == len(selected)
     assert {(case.test.filename, case.backend): case.route for case in owned} == {
         (case.test.filename, case.backend): "path" if case.test.filename == ppu_fast._GSM8K else case.route
@@ -101,7 +106,7 @@ def test_unvalidated_e2e_does_not_request_a_job(registrations, monkeypatch, tmp_
         for r in registrations
         if r.backend == HWBackend.CUDA
         and r.filename.startswith("tests/e2e/")
-        and r.filename not in ppu_fast._GSM8K_FILES
+        and r.filename not in ppu_fast.STAGED_INPUTS
         and r.filename not in ppu_fast._DISTRIBUTED_E2E
         and not r.disabled
         and not r.nightly
@@ -137,7 +142,7 @@ def test_distributed_e2e_uses_native_script_and_device_count(
 ):
     regs = [r for r in registrations if r.filename in ppu_fast._DISTRIBUTED_E2E]
     cases = ppu_fast.plan_cases(regs, "regular", [f"run-ci-{label}"], [])
-    assert not ppu_fast.select_gsm8k(cases)
+    assert not ppu_fast.select_staged_e2e(cases)
     groups = ppu_fast.select_files(cases)
     assert set(groups) == {devices}
     assert {Path(r.filename).name for r in groups[devices]} == expected

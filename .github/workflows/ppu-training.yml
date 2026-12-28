@@ -1,4 +1,4 @@
-name: PPU GSM8K training
+name: PPU E2E with staged inputs
 
 on:
   workflow_call:
@@ -35,6 +35,8 @@ jobs:
       ref: ${{ steps.resolve.outputs.ref }}
       file: ${{ steps.recipe.outputs.file }}
       devices: ${{ steps.recipe.outputs.devices }}
+      task_minutes: ${{ steps.recipe.outputs.task_minutes }}
+      job_minutes: ${{ steps.recipe.outputs.job_minutes }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -49,8 +51,12 @@ jobs:
         run: |
           python - <<'PYTHON' >> "$GITHUB_OUTPUT"
           import os
-          from tests.ci.ppu_fast import training_recipe
+          from tests.ci.ppu_fast import staged_timeout_minutes, training_recipe
           recipe = training_recipe(os.environ["TEST_FILE"])
+          task_minutes = staged_timeout_minutes(recipe)
+          print(f"task_minutes={task_minutes}")
+          # Give the action time to clean up the pod before GitHub cancels the runner.
+          print(f"job_minutes={task_minutes + 10}")
           print(f"file={recipe.filename}")
           print(f"devices={recipe.required_gpus}")
           PYTHON
@@ -70,14 +76,14 @@ jobs:
     needs: image
     runs-on: k8s-runner-group-cpu-flytiger
     container: ghcr.io/actions/actions-runner:latest
-    timeout-minutes: 70
+    timeout-minutes: ${{ fromJSON(needs.image.outputs.job_minutes) }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Train Qwen2.5-0.5B-Instruct on GSM8K
+      - name: Run the registered PPU script with staged inputs
         uses: flytiger-eco/shared-workflows/cluster-task@66338b3ca51e5042e46be4a0de1d9a5528eeb7ae
         with:
           namespace: ppu-sched
@@ -85,7 +91,7 @@ jobs:
           nnodes: 0
           nproc_per_node: ${{ needs.image.outputs.devices }}
           image: ${{ needs.image.outputs.ref }}
-          timeout_minutes: 60
+          timeout_minutes: ${{ needs.image.outputs.task_minutes }}
           extra_env: PPU_UT_ROOT=${{ secrets.PPU_UT_ROOT_AISW }}
           command: |
             set -euo pipefail
@@ -95,72 +101,6 @@ jobs:
             export HF_HUB_OFFLINE=1 MILES_SCRIPT_GRACEFUL_RAY_STOP=1
             export no_proxy="127.0.0.1,localhost,${POD_IP},${no_proxy:-${NO_PROXY:-}}"
             export NO_PROXY="$no_proxy"
-            export MILES_SCRIPT_EXTRA_ENV_VARS='{"HF_HUB_OFFLINE":"1","SGLANG_MEMORY_SAVER_CUDA_GRAPH":"false"}'
-
-            # Stage only the inputs. Keep the shared NAS path out of the test's logs.
             mountpoint -q /nas_aisw || { echo "Missing NAS mount"; exit 1; }
-            # NAS tool errors can include private directories, even when the root is masked.
-            nas() {
-              "$@" 2>/dev/null || { echo "NAS operation failed ($1)" >&2; return 1; }
-            }
-            root=$(nas realpath -m "${PPU_UT_ROOT:?}")
-            unset PPU_UT_ROOT
-            [[ $root == /nas_aisw/* ]] || { echo "Invalid PPU_UT_ROOT"; exit 1; }
-            # A hostPath mount can be empty on a node without the shared filesystem.
-            # Never create the migrated root on such a node.
-            [[ -d $root && -r $root && -x $root ]] || { echo "NAS input directory missing or inaccessible"; exit 1; }
-            work=$(mktemp -d)
-            trap 'rm -rf -- "$work"' EXIT
-            export MILES_SCRIPT_MODEL_DIR="$work" MILES_SCRIPT_DATA_DIR="$work"
-
-            # Report both manifests before a failed model download can hide dataset misses.
-            check_inputs() {
-              local name=${1##*/} cache file
-              shift
-              cache=$(nas find "$root" -type d -name "$name") || return 1
-              [[ $cache != *$'\n'* ]] || { echo "Ambiguous NAS cache for $name" >&2; return 1; }
-              cache=${cache:-"$root/$name"}
-              [[ ! -L $cache ]] || { echo "Unexpected symlink for $name" >&2; return 1; }
-              for file in "$@"; do
-                [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file" >&2; return 1; }
-                if [[ -f $cache/$file ]]; then
-                  echo "NAS HIT $file" >&2
-                else
-                  echo "NAS MISS $file" >&2
-                fi
-              done
-              printf '%s\n' "$cache"
-            }
-
-            stage_inputs() {
-              local cache=$1 kind=$2 repo=$3 revision=$4 name=${3##*/} file
-              local -a missing=()
-              shift 4
-              nas mkdir -p "$cache" "$work/$name"
-              for file in "$@"; do
-                [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file"; exit 1; }
-                if [[ -f $cache/$file ]]; then
-                  nas cp "$cache/$file" "$work/$name/"
-                else
-                  missing+=("$file")
-                fi
-              done
-              if (( ${#missing[@]} )); then
-                HF_HUB_OFFLINE=0 hf download "$repo" "${missing[@]}" --repo-type "$kind" \
-                  --revision "$revision" --local-dir "$work/$name"
-                nas rsync -r --ignore-existing --exclude=.cache "$work/$name/" "$cache/"
-              fi
-            }
-
-            model=Qwen/Qwen2.5-0.5B-Instruct
-            dataset=zhuzilin/gsm8k
-            model_files=(config.json generation_config.json merges.txt model.safetensors tokenizer.json tokenizer_config.json vocab.json)
-            data_files=(train.parquet test.parquet)
-            model_cache=$(check_inputs "$model" "${model_files[@]}")
-            data_cache=$(check_inputs "$dataset" "${data_files[@]}")
-            stage_inputs "$model_cache" model "$model" 7ae557604adf67be50417f59c2c2f167def9a775 "${model_files[@]}"
-            stage_inputs "$data_cache" dataset "$dataset" 0cbd9f31d91ac21a7613dcbc7fef992adac459ae "${data_files[@]}"
-
             echo "Testing ${{ github.sha }} on ${{ needs.image.outputs.devices }} PPUs"
-            python3 -c 'from tests.ci.ppu_fast import check_devices; check_devices(${{ needs.image.outputs.devices }})'
-            python3 -u "${{ needs.image.outputs.file }}"
+            python3 -m tests.ci.ppu_staging "${{ needs.image.outputs.file }}"
