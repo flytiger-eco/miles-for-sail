@@ -17,10 +17,8 @@ COPY release-lock.json /tmp/miles-release-lock.json
 # Step 2: SGLang source and PPU patch
 # =====================================================================
 
-# flytiger-eco/sglang-for-sail 0.5.23+v0.1.0 (ba98b340) is a CD publication tag
-# (workflows/docker/scripts, no source); it publishes the matching SDK 2.2.1
-# kernel used below. The source port pins dev commit 651bc4dd (sglang-kernel
-# 0.4.10) on that mirror; baseline 297e54fd is sgl-project/sglang v0.5.23.
+# Start from the sglang-miles commit in release-lock.json. Apply the PPU
+# changes from the SGLang-for-SAIL source release relative to upstream v0.5.23.
 COPY docker/gen_sglang_ppu_port.sh /tmp/gen_sglang_ppu_port.sh
 RUN set -eu; \
     sglang_repo=$(python3 -c 'import json; print(json.load(open("/tmp/miles-release-lock.json"))["sglang_repo"])'); \

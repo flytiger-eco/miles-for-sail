@@ -9,10 +9,13 @@ git -C "$repo" diff --quiet
 git -C "$repo" diff --cached --quiet
 
 fetch_ref() {
-    local remote=$1 revision=$2 attempt
+    local remote=$1 ref=$2 expected_commit=${3:-$2} attempt
     for attempt in 1 2 3; do
-        if git -C "$repo" -c http.version=HTTP/1.1 fetch --no-tags --depth 1 "$remote" "$revision"; then
-            test "$(git -C "$repo" rev-parse 'FETCH_HEAD^{commit}')" = "$revision"
+        if git -C "$repo" -c http.version=HTTP/1.1 fetch --no-tags --depth 1 "$remote" "$ref"; then
+            if [[ $(git -C "$repo" rev-parse 'FETCH_HEAD^{commit}') != "$expected_commit" ]]; then
+                echo "Expected $remote $ref to resolve to $expected_commit" >&2
+                return 1
+            fi
             return
         fi
         sleep "$((attempt * 2))"
@@ -21,7 +24,7 @@ fetch_ref() {
 }
 
 fetch_ref origin "$baseline"
-fetch_ref https://github.com/flytiger-eco/sglang-for-sail.git "$sail_commit"
+fetch_ref https://github.com/t-head/sglang-for-sail.git refs/tags/0.5.23+v0.1.0 "$sail_commit"
 
 delta=$(mktemp)
 trap 'rm -f "$delta"' EXIT
