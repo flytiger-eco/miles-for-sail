@@ -52,6 +52,9 @@ def _native_selection(registrations, inputs):
         "run-ci-all run-on-kubernetes run-on-ray",
         "run-ci-precision run-ci-fsdp",
         "run-ci-sglang",
+        "run-ci-ckpt",
+        "run-ci-fsdp run-ci-weight-update",
+        "run-ci-megatron",
         "run-ci-short run-ci-mooncake",
         "nightly",
         *ci_policy.SCHEDULE_POLICIES,
@@ -85,7 +88,8 @@ def test_plan_matches_native_selection_by_file_and_backend(registrations, trigge
 
 
 def test_path_owner_only_redirects_the_synchronous_recipe(registrations):
-    args = registrations, "nightly", ["nightly"], []
+    saturday = ci_policy.resolve_workflow_inputs("schedule", "0 15 * * 6", "[]")
+    args = registrations, saturday.cadence, saturday.raw_labels, saturday.skipped_stages
     selected = ppu_fast.plan_cases(*args)
     owned = ppu_fast.plan_cases(*args, path_owned=True)
     assert {case.test.filename for case in selected if case.route == "training"} == set(ppu_fast.STAGED_INPUTS)
@@ -171,3 +175,57 @@ def test_sglang_uses_qwen3_and_stages_gsm8k_only_for_routing(registrations, monk
         assert recipe.required_gpus == 2
         assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-sglang"], [recipe.suite])
         assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-ckpt"], [])
+
+
+def test_qwen3_lora_and_sft_use_staged_gsm8k(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    lora = "tests/e2e/megatron/model_scripts/test_qwen3_0_6b_lora_native_ci.py"
+    sft = "tests/e2e/short/test_qwen3_0.6B_sft_snapshot_eval.py"
+    recipes = [ppu_fast.training_recipe(filename) for filename in (lora, sft)]
+    assert [ppu_fast.staged_timeout_minutes(recipe) for recipe in recipes] == [62, 60]
+    for recipe in recipes:
+        assert recipe.required_gpus == 2
+        assert ppu_fast.STAGED_INPUTS[recipe.filename] == ("Qwen3-0.6B", "gsm8k")
+    for label, expected in {
+        "lora": {lora},
+        "model-scripts": {lora},
+        "eval": {sft},
+        "short": {sft},
+        "megatron": {lora, sft},
+    }.items():
+        cases = ppu_fast.plan_cases(recipes, "regular", [f"run-ci-{label}"], [])
+        assert set(ppu_fast.select_staged_e2e(cases)) == expected
+
+
+def test_checkpoint_scripts_use_isolated_two_device_jobs(registrations, monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    expected = {
+        "tests/e2e/ckpt/test_qwen3_0.6B_checkpoint_service.py",
+        "tests/e2e/ckpt/test_qwen3_0.6B_ckpt.py",
+    }
+    cases = ppu_fast.plan_cases(registrations, "regular", ["run-ci-ckpt"], [])
+    assert sorted(ppu_fast.select_staged_e2e(cases)) == sorted(expected)
+    for filename in expected:
+        recipe = ppu_fast.training_recipe(filename)
+        assert recipe.required_gpus == 2
+        assert ppu_fast.STAGED_INPUTS[filename] == ("Qwen3-0.6B", "dapo-math-17k")
+        assert not ppu_fast.plan_cases([recipe], "regular", ["run-ci-ckpt"], [recipe.suite])
+
+
+@pytest.mark.parametrize(
+    "label,filename,devices,dataset",
+    [
+        ("fsdp", "test_qwen3_0.6B_megatron_fsdp_align.py", 2, "dapo-math-17k"),
+        ("weight-update", "test_qwen3_0.6B_fsdp_disk_delta.py", 4, "gsm8k"),
+    ],
+)
+def test_fsdp_staged_inputs_and_device_counts(registrations, monkeypatch, label, filename, devices, dataset):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    path = f"tests/e2e/fsdp/{filename}"
+    labels = [f"run-ci-{label}"]
+    cases = ppu_fast.plan_cases(registrations, "regular", labels, [])
+    assert ppu_fast.select_staged_e2e(cases).count(path) == 1
+    recipe = ppu_fast.training_recipe(path)
+    assert recipe.required_gpus == devices
+    assert ppu_fast.STAGED_INPUTS[path] == ("Qwen3-0.6B", dataset)
+    assert not ppu_fast.plan_cases([recipe], "regular", labels, [recipe.suite])
