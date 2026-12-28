@@ -53,6 +53,7 @@ def _native_selection(registrations, inputs):
         "run-ci-precision run-ci-fsdp",
         "run-ci-sglang",
         "run-ci-ckpt",
+        "run-ci-long",
         "run-ci-short run-ci-mooncake",
         "nightly",
         *ci_policy.SCHEDULE_POLICIES,
@@ -86,7 +87,8 @@ def test_plan_matches_native_selection_by_file_and_backend(registrations, trigge
 
 
 def test_path_owner_only_redirects_the_synchronous_recipe(registrations):
-    args = registrations, "nightly", ["nightly"], []
+    saturday = ci_policy.resolve_workflow_inputs("schedule", "0 15 * * 6", "[]")
+    args = registrations, saturday.cadence, saturday.raw_labels, saturday.skipped_stages
     selected = ppu_fast.plan_cases(*args)
     owned = ppu_fast.plan_cases(*args, path_owned=True)
     assert {case.test.filename for case in selected if case.route == "training"} == set(ppu_fast.STAGED_INPUTS)

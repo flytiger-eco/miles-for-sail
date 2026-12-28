@@ -3,6 +3,7 @@
 import argparse
 import ast
 import json
+import math
 import os
 import subprocess
 import sys
@@ -53,6 +54,8 @@ _GSM8K = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py"
 # These recipes share the original Qwen2.5 checkpoint and GSM8K dataset.
 _GSM8K_FILES = {
     _GSM8K,
+    "tests/e2e/long/test_qwen2.5_0.5B_gsm8k.py",
+    "tests/e2e/long/test_qwen2.5_0.5B_gsm8k_async.py",
     "tests/e2e/lora/test_lora_qwen2.5_0.5B.py",
     "tests/e2e/sglang_config/test_sglang_config.py",
     "tests/e2e/sglang_config/test_sglang_config_mixed_offload.py",
@@ -122,6 +125,12 @@ def training_recipe(filename):
     if len(tests) != 1 or tests[0].required_gpus not in (2, 4, 8):
         raise ValueError(f"Expected one enabled PPU training registration for {filename}")
     return tests[0]
+
+
+def staged_timeout_minutes(recipe: CIRegistry) -> int:
+    # cluster-task charges pod scheduling and input staging to the same budget as execution.
+    seconds = file_timeout(recipe.est_time, recipe.labels, 1800)
+    return math.ceil(seconds / 60) + 30
 
 
 def plan_cases(registrations, cadence, labels, skipped, *, path_owned=False) -> list[PlannedCase]:

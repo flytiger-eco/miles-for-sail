@@ -81,6 +81,8 @@ Select both RPC stores with `run-ci-rpc-comm` or `run-ci-short`. Only the Moonca
 
 The broader `run-ci-image` and `run-ci-all` scopes include all of these tests. Compact rollout, the two SGLang configuration tests and the SGLang teacher test require nightly scope. The planner lists selected file and backend pairs awaiting PPU support as `PPU_PENDING` without allocating devices for them. Training runs separately from fast tests. If a PR into `main` changes [training inputs](/developer/ci/02-docker-build#zhenwu-m890-image-ci), the Docker workflow handles the synchronous test once. Additional selected training files still run in PR Test, one at a time.
 
+Use `run-ci-long` for the two-device synchronous and asynchronous Qwen2.5 GSM8K long runs. They also run with `run-ci-all` and on Saturday. Neither the weekday Nightly nor `run-ci-image` includes them by default.
+
 In `flytiger-eco/miles-for-sail`, use `/rerun-test <test-file>` for registered CPU tests. To run a single-device `tests/fast-gpu/` file on the PPU cluster, post the following comment on an open PR from the same repository.
 
 ```text

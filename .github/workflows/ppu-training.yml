@@ -37,6 +37,8 @@ jobs:
       devices: ${{ steps.recipe.outputs.devices }}
       model: ${{ steps.recipe.outputs.model }}
       dataset: ${{ steps.recipe.outputs.dataset }}
+      task_minutes: ${{ steps.recipe.outputs.task_minutes }}
+      job_minutes: ${{ steps.recipe.outputs.job_minutes }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -51,9 +53,13 @@ jobs:
         run: |
           python - <<'PYTHON' >> "$GITHUB_OUTPUT"
           import os
-          from tests.ci.ppu_fast import STAGED_INPUTS, training_recipe
+          from tests.ci.ppu_fast import STAGED_INPUTS, staged_timeout_minutes, training_recipe
           recipe = training_recipe(os.environ["TEST_FILE"])
           model, dataset = STAGED_INPUTS[recipe.filename]
+          task_minutes = staged_timeout_minutes(recipe)
+          print(f"task_minutes={task_minutes}")
+          # Give the action time to clean up the pod before GitHub cancels the runner.
+          print(f"job_minutes={task_minutes + 10}")
           print(f"model={model}")
           print(f"dataset={dataset}")
           print(f"file={recipe.filename}")
@@ -75,7 +81,7 @@ jobs:
     needs: image
     runs-on: k8s-runner-group-cpu-flytiger
     container: ghcr.io/actions/actions-runner:latest
-    timeout-minutes: 70
+    timeout-minutes: ${{ fromJSON(needs.image.outputs.job_minutes) }}
     permissions:
       contents: read
     steps:
@@ -90,7 +96,7 @@ jobs:
           nnodes: 0
           nproc_per_node: ${{ needs.image.outputs.devices }}
           image: ${{ needs.image.outputs.ref }}
-          timeout_minutes: 60
+          timeout_minutes: ${{ needs.image.outputs.task_minutes }}
           extra_env: PPU_UT_ROOT=${{ secrets.PPU_UT_ROOT_AISW }}
           command: |
             set -euo pipefail
