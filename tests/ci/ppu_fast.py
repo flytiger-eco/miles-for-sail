@@ -17,6 +17,7 @@ from pathlib import Path
 
 from tests.ci.ci_policy import resolve_policy
 from tests.ci.ci_register import CIRegistry, HWBackend, collect_tests, discover_ci_files, file_timeout
+from tests.ci.ppu_backend_inputs import BACKEND_INPUTS, KUBERNETES_FILES
 from tests.ci.run_suite import CI_SUITES, cluster_backend_groups, filter_tests
 
 # Skip before collection until the PPU image can install TorchTitan (torch >=2.14).
@@ -71,6 +72,7 @@ _GSM8K_FILES = {
 
 # The workflow validates these full paths before allocating a training pod.
 STAGED_INPUTS = {
+    **{path: names for path, names in BACKEND_INPUTS.items() if path not in KUBERNETES_FILES},
     **dict.fromkeys(_GSM8K_FILES, ("Qwen2.5-0.5B-Instruct", "gsm8k")),
 }
 
@@ -87,6 +89,13 @@ def _route(test: CIRegistry, backend: str, path_owned: bool) -> PlannedCase:
     filename = test.filename
     if filename in _PPU_SKIPS:
         return PlannedCase(test, backend, "skipped", _PPU_SKIPS[filename])
+    if filename in KUBERNETES_FILES:
+        return PlannedCase(
+            test,
+            backend,
+            "pending",
+            "Requires an isolated Helm workbench and PPU resource mapping for Kubernetes (#72)",
+        )
     if backend != "ray":
         return PlannedCase(test, backend, "pending", "PPU Kubernetes execution needs validation (#72)")
     if filename.startswith("tests/fast-gpu/"):
