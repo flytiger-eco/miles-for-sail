@@ -17,6 +17,7 @@ from pathlib import Path
 
 from tests.ci.ci_policy import resolve_policy
 from tests.ci.ci_register import CIRegistry, HWBackend, collect_tests, discover_ci_files, file_timeout
+from tests.ci.ppu_fsdp_inputs import FSDP_INPUTS
 from tests.ci.run_suite import CI_SUITES, cluster_backend_groups, filter_tests
 
 # Skip before collection until the PPU image can install TorchTitan (torch >=2.14).
@@ -71,6 +72,7 @@ _GSM8K_FILES = {
 
 # The workflow validates these full paths before allocating a training pod.
 STAGED_INPUTS = {
+    **FSDP_INPUTS,
     **dict.fromkeys(_GSM8K_FILES, ("Qwen2.5-0.5B-Instruct", "gsm8k")),
 }
 
