@@ -537,6 +537,9 @@ def test_gsm8k_has_one_owner_on_main_prs():
     inputs = next(step for step in docker["changes"]["steps"] if step.get("id") == "inputs")
     assert paths["if"] == "github.event_name == 'pull_request' && github.base_ref == 'main'"
     assert paths["run"] in inputs["run"]
+    path_filter = workflows.parent / "scripts/ppu/gsm8k-paths.sh"
+    assert paths["run"] == "bash .github/scripts/ppu/gsm8k-paths.sh"
+    assert "tests/ci/ppu_staging.py" in path_filter.read_text().split()
     assert "needs.changes.outputs.train == 'true'" in docker["training"]["if"]
     plan = next(step for step in jobs["plan"]["steps"] if step.get("id") == "plan")
     assert plan["env"]["GSM8K_BY_PATH"] == "${{ steps.paths.outputs.train }}"

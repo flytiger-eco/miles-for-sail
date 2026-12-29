@@ -15,9 +15,10 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
+from tests.ci import ppu_backend_inputs
 from tests.ci.ci_policy import resolve_policy
 from tests.ci.ci_register import CIRegistry, HWBackend, collect_tests, discover_ci_files, file_timeout
-from tests.ci.ppu_backend_inputs import BACKEND_INPUTS, KUBERNETES_FILES
+from tests.ci.ppu_async_inputs import ASYNC_INPUTS
 from tests.ci.run_suite import CI_SUITES, cluster_backend_groups, filter_tests
 
 # Skip before collection until the PPU image can install TorchTitan (torch >=2.14).
@@ -72,8 +73,9 @@ _GSM8K_FILES = {
 
 # The workflow validates these full paths before allocating a training pod.
 STAGED_INPUTS = {
-    **{path: names for path, names in BACKEND_INPUTS.items() if path not in KUBERNETES_FILES},
+    **ASYNC_INPUTS,
     **dict.fromkeys(_GSM8K_FILES, ("Qwen2.5-0.5B-Instruct", "gsm8k")),
+    **ppu_backend_inputs.RAY_INPUTS,
 }
 
 
@@ -89,7 +91,7 @@ def _route(test: CIRegistry, backend: str, path_owned: bool) -> PlannedCase:
     filename = test.filename
     if filename in _PPU_SKIPS:
         return PlannedCase(test, backend, "skipped", _PPU_SKIPS[filename])
-    if filename in KUBERNETES_FILES:
+    if filename in ppu_backend_inputs.KUBERNETES_FILES:
         return PlannedCase(
             test,
             backend,

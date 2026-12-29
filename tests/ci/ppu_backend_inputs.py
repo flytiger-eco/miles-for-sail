@@ -8,7 +8,7 @@ _KUBERNETES_INPUTS = {
     "tests/e2e/deploy/test_hot_restart_no_checkpoint.py": ("Qwen3-0.6B", "gsm8k"),
 }
 KUBERNETES_FILES = frozenset(_KUBERNETES_INPUTS)
-BACKEND_INPUTS: dict[str, tuple[str, ...]] = {
+RAY_INPUTS = {
     "tests/e2e/short/test_backend_parity.py": ("Qwen3-0.6B", "dapo-math-17k", "aime-2024"),
-    **_KUBERNETES_INPUTS,
 }
+BACKEND_INPUTS: dict[str, tuple[str, ...]] = {**RAY_INPUTS, **_KUBERNETES_INPUTS}
