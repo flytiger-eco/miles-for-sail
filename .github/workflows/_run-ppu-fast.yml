@@ -53,7 +53,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         id: paths
         run: bash .github/scripts/ppu/gsm8k-paths.sh
-      - name: Select fast files and GSM8K by registration
+      - name: Select fast files and staged E2Es by registration
         id: plan
         env:
           GSM8K_BY_PATH: ${{ steps.paths.outputs.train }}

@@ -3,6 +3,7 @@
 import argparse
 import ast
 import json
+import math
 import os
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from pathlib import Path
 
 from tests.ci.ci_policy import resolve_policy
 from tests.ci.ci_register import CIRegistry, HWBackend, collect_tests, discover_ci_files, file_timeout
+from tests.ci.ppu_async_inputs import ASYNC_INPUTS
 from tests.ci.run_suite import CI_SUITES, cluster_backend_groups, filter_tests
 
 # Skip before collection until the PPU image can install TorchTitan (torch >=2.14).
@@ -50,7 +52,7 @@ _DISTRIBUTED_E2E = {
 }
 
 _GSM8K = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py"
-# Only these training scripts use the staged Qwen and GSM8K inputs.
+# These recipes share the original Qwen2.5 checkpoint and GSM8K dataset.
 _GSM8K_FILES = {
     _GSM8K,
     "tests/e2e/lora/test_lora_qwen2.5_0.5B.py",
@@ -65,6 +67,13 @@ _GSM8K_FILES = {
     "tests/e2e/short/test_qwen2.5_0.5B_fully_async_eval.py",
     "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_async_short.py",
     "tests/e2e/short/test_qwen2.5_0.5B_opd_sglang.py",
+}
+
+
+# The workflow validates these full paths before allocating a training pod.
+STAGED_INPUTS = {
+    **ASYNC_INPUTS,
+    **dict.fromkeys(_GSM8K_FILES, ("Qwen2.5-0.5B-Instruct", "gsm8k")),
 }
 
 
@@ -86,7 +95,7 @@ def _route(test: CIRegistry, backend: str, path_owned: bool) -> PlannedCase:
         return PlannedCase(test, backend, "fast")
     if filename in _DISTRIBUTED_E2E:
         return PlannedCase(test, backend, "distributed")
-    if filename in _GSM8K_FILES:
+    if filename in STAGED_INPUTS:
         # The path workflow owns only the synchronous recipe, even on a later label event.
         return PlannedCase(test, backend, "path" if path_owned and filename == _GSM8K else "training")
     return PlannedCase(test, backend, "pending", "PPU inputs and hardware assertions need validation (#72)")
@@ -100,18 +109,24 @@ def select_files(cases):
     return dict(groups)
 
 
-def select_gsm8k(cases):
+def select_staged_e2e(cases):
     return [case.test.filename for case in cases if case.route == "training"]
 
 
 def training_recipe(filename):
     filename = filename or _GSM8K
-    if filename not in _GSM8K_FILES:
+    if filename not in STAGED_INPUTS:
         raise ValueError("Unsupported PPU training file")
     tests = [r for r in collect_tests([filename]) if r.backend == HWBackend.CUDA and not r.disabled]
     if len(tests) != 1 or tests[0].required_gpus not in (2, 4, 8):
         raise ValueError(f"Expected one enabled PPU training registration for {filename}")
     return tests[0]
+
+
+def staged_timeout_minutes(recipe: CIRegistry) -> int:
+    # cluster-task charges pod scheduling and input staging to the same budget as execution.
+    seconds = file_timeout(recipe.est_time, recipe.labels, 1800)
+    return math.ceil(seconds / 60) + 30
 
 
 def plan_cases(registrations, cadence, labels, skipped, *, path_owned=False) -> list[PlannedCase]:
@@ -241,7 +256,7 @@ def main():
                 print(test.filename)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print(f"devices={json.dumps(sorted(groups))}", file=output)
-            training = select_gsm8k(cases)
+            training = select_staged_e2e(cases)
             print(f"gsm8k={json.dumps(training)}", file=output)
         return
 
