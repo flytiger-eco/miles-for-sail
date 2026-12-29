@@ -35,8 +35,6 @@ jobs:
       ref: ${{ steps.resolve.outputs.ref }}
       file: ${{ steps.recipe.outputs.file }}
       devices: ${{ steps.recipe.outputs.devices }}
-      model: ${{ steps.recipe.outputs.model }}
-      dataset: ${{ steps.recipe.outputs.dataset }}
       task_minutes: ${{ steps.recipe.outputs.task_minutes }}
       job_minutes: ${{ steps.recipe.outputs.job_minutes }}
     steps:
@@ -53,15 +51,12 @@ jobs:
         run: |
           python - <<'PYTHON' >> "$GITHUB_OUTPUT"
           import os
-          from tests.ci.ppu_fast import STAGED_INPUTS, staged_timeout_minutes, training_recipe
+          from tests.ci.ppu_fast import staged_timeout_minutes, training_recipe
           recipe = training_recipe(os.environ["TEST_FILE"])
-          model, dataset = STAGED_INPUTS[recipe.filename]
           task_minutes = staged_timeout_minutes(recipe)
           print(f"task_minutes={task_minutes}")
           # Give the action time to clean up the pod before GitHub cancels the runner.
           print(f"job_minutes={task_minutes + 10}")
-          print(f"model={model}")
-          print(f"dataset={dataset}")
           print(f"file={recipe.filename}")
           print(f"devices={recipe.required_gpus}")
           PYTHON
@@ -106,99 +101,6 @@ jobs:
             export HF_HUB_OFFLINE=1 MILES_SCRIPT_GRACEFUL_RAY_STOP=1
             export no_proxy="127.0.0.1,localhost,${POD_IP},${no_proxy:-${NO_PROXY:-}}"
             export NO_PROXY="$no_proxy"
-            export MILES_SCRIPT_EXTRA_ENV_VARS='{"HF_HUB_OFFLINE":"1","SGLANG_MEMORY_SAVER_CUDA_GRAPH":"false"}'
-
-            # Stage only the inputs. Keep the shared NAS path out of the test's logs.
             mountpoint -q /nas_aisw || { echo "Missing NAS mount"; exit 1; }
-            # NAS tool errors can include private directories, even when the root is masked.
-            nas() {
-              "$@" 2>/dev/null || { echo "NAS operation failed ($1)" >&2; return 1; }
-            }
-            root=$(nas realpath -m "${PPU_UT_ROOT:?}")
-            unset PPU_UT_ROOT
-            [[ $root == /nas_aisw/* ]] || { echo "Invalid PPU_UT_ROOT"; exit 1; }
-            # A hostPath mount can be empty on a node without the shared filesystem.
-            # Never create the migrated root on such a node.
-            [[ -d $root && -r $root && -x $root ]] || { echo "NAS input directory missing or inaccessible"; exit 1; }
-            work=$(mktemp -d)
-            trap 'rm -rf -- "$work"' EXIT
-            export MILES_SCRIPT_MODEL_DIR="$work" MILES_SCRIPT_DATA_DIR="$work"
-
-            # Report both manifests before a failed model download can hide dataset misses.
-            check_inputs() {
-              local name=${1##*/} cache file
-              shift
-              cache=$(nas find "$root" -type d -name "$name") || return 1
-              [[ $cache != *$'\n'* ]] || { echo "Ambiguous NAS cache for $name" >&2; return 1; }
-              cache=${cache:-"$root/$name"}
-              [[ ! -L $cache ]] || { echo "Unexpected symlink for $name" >&2; return 1; }
-              for file in "$@"; do
-                [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file" >&2; return 1; }
-                if [[ -f $cache/$file ]]; then
-                  echo "NAS HIT $file" >&2
-                else
-                  echo "NAS MISS $file" >&2
-                fi
-              done
-              printf '%s\n' "$cache"
-            }
-
-            stage_inputs() {
-              local cache=$1 kind=$2 repo=$3 revision=$4 name=${3##*/} file
-              local -a missing=()
-              shift 4
-              nas mkdir -p "$cache" "$work/$name"
-              for file in "$@"; do
-                [[ ! -L $cache/$file ]] || { echo "Unexpected symlink for $file"; exit 1; }
-                if [[ -f $cache/$file ]]; then
-                  nas cp "$cache/$file" "$work/$name/"
-                else
-                  missing+=("$file")
-                fi
-              done
-              if (( ${#missing[@]} )); then
-                HF_HUB_OFFLINE=0 hf download "$repo" "${missing[@]}" --repo-type "$kind" \
-                  --revision "$revision" --local-dir "$work/$name"
-                nas rsync -r --ignore-existing --exclude=.cache "$work/$name/" "$cache/"
-              fi
-            }
-
-            model="Qwen/${{ needs.image.outputs.model }}"
-            case "$model" in
-              Qwen/Qwen2.5-0.5B-Instruct) revision=7ae557604adf67be50417f59c2c2f167def9a775 ;;
-              Qwen/Qwen3-0.6B) revision=c1899de289a04d12100db370d81485cdf75e47ca ;;
-              *) echo "Unsupported model"; exit 1 ;;
-            esac
-            model_files=(config.json generation_config.json merges.txt model.safetensors tokenizer.json tokenizer_config.json vocab.json)
-            model_cache=$(check_inputs "$model" "${model_files[@]}")
-            dataset="${{ needs.image.outputs.dataset }}"
-            if [[ -n $dataset ]]; then
-              case "$dataset" in
-                gsm8k)
-                  data_revision=0cbd9f31d91ac21a7613dcbc7fef992adac459ae
-                  data_files=(train.parquet test.parquet)
-                  ;;
-                dapo-math-17k)
-                  data_revision=2e65612930298bde4c5d58fd97b3f23a483aaff9
-                  data_files=(dapo-math-17k.jsonl)
-                  ;;
-                *) echo "Unsupported dataset"; exit 1 ;;
-              esac
-              data_cache=$(check_inputs "$dataset" "${data_files[@]}")
-            fi
-            stage_inputs "$model_cache" model "$model" "$revision" "${model_files[@]}"
-            if [[ -n $dataset ]]; then
-              stage_inputs "$data_cache" dataset "zhuzilin/$dataset" "$data_revision" "${data_files[@]}"
-            fi
-            export SGLANG_E2E_MODEL_PATH="$work/${model##*/}"
-
             echo "Testing ${{ github.sha }} on ${{ needs.image.outputs.devices }} PPUs"
-            python3 -c 'from tests.ci.ppu_fast import check_devices; check_devices(${{ needs.image.outputs.devices }})'
-            test_file="${{ needs.image.outputs.file }}"
-            if [[ $test_file == tests/e2e/sglang/test_chat_input_ids_equivalence.py ]]; then
-              # Keep deterministic inference on Triton. The PPU FlashInfer wheel lacks
-              # batch_invariant and DeepGEMM does not support this BF16 NN layout.
-              export SGLANG_ENABLE_DETERMINISTIC_FLASHINFER_BI_KERNELS=0
-              export SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM=0
-            fi
-            python3 -u "$test_file"
+            python3 -m tests.ci.ppu_staging "${{ needs.image.outputs.file }}"

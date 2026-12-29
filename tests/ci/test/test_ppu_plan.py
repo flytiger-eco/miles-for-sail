@@ -167,7 +167,7 @@ def test_sglang_uses_qwen3_and_stages_gsm8k_only_for_routing(registrations, monk
     cases = ppu_fast.plan_cases(registrations, "regular", ["run-ci-sglang"], [], path_owned=True)
     assert sorted(ppu_fast.select_staged_e2e(cases)) == [chat, routing]
     assert not ppu_fast.select_files(cases)
-    assert ppu_fast.STAGED_INPUTS[chat] == ("Qwen3-0.6B", "")
+    assert ppu_fast.STAGED_INPUTS[chat] == ("Qwen3-0.6B",)
     assert ppu_fast.STAGED_INPUTS[routing] == ("Qwen3-0.6B", "gsm8k")
     assert ppu_fast.STAGED_INPUTS[ppu_fast.training_recipe("").filename] == ("Qwen2.5-0.5B-Instruct", "gsm8k")
     for filename in (chat, routing):
@@ -204,7 +204,9 @@ def test_checkpoint_scripts_use_isolated_two_device_jobs(registrations, monkeypa
         "tests/e2e/ckpt/test_qwen3_0.6B_ckpt.py",
     }
     cases = ppu_fast.plan_cases(registrations, "regular", ["run-ci-ckpt"], [])
-    assert sorted(ppu_fast.select_staged_e2e(cases)) == sorted(expected)
+    # Other checkpoint families also run under this label.
+    selected = ppu_fast.select_staged_e2e(cases)
+    assert all(selected.count(filename) == 1 for filename in expected)
     for filename in expected:
         recipe = ppu_fast.training_recipe(filename)
         assert recipe.required_gpus == 2
