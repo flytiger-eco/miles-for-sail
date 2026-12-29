@@ -42,6 +42,13 @@ _DATASETS = {
     "aime-2024": ("1c625e328db94ec7ef7ff169016b097c468d60b9", ("aime-2024.jsonl",)),
 }
 
+# Use Triton for deterministic inference. The PPU FlashInfer wheel lacks
+# batch_invariant and DeepGEMM does not support this BF16 NN layout.
+_DETERMINISTIC_ENV = {
+    "SGLANG_ENABLE_DETERMINISTIC_FLASHINFER_BI_KERNELS": "0",
+    "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM": "0",
+}
+
 
 def _inventory(root, names):
     # Preserve nested NAS layouts. Never follow links to inputs outside the cache.
@@ -137,11 +144,7 @@ def main(filename):
     check_devices(recipe.required_gpus)
     env = {"HF_HUB_OFFLINE": "1", "SGLANG_MEMORY_SAVER_CUDA_GRAPH": "false"}
     if recipe.filename in DETERMINISTIC_FILES:
-        # Use Triton for deterministic inference. The PPU FlashInfer wheel lacks
-        # batch_invariant and DeepGEMM does not support this BF16 NN layout.
-        env.update(
-            SGLANG_ENABLE_DETERMINISTIC_FLASHINFER_BI_KERNELS="0", SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM="0"
-        )
+        env.update(_DETERMINISTIC_ENV)
     os.environ.update(env)
     os.environ["MILES_SCRIPT_EXTRA_ENV_VARS"] = json.dumps(env)
     os.environ["MILES_SCRIPT_MODEL_DIR"] = str(home / "models")

@@ -81,4 +81,7 @@ def test_only_true_on_policy_forwards_deterministic_flags(monkeypatch, filename)
         if filename in DETERMINISTIC_FILES:
             assert env[key] == worker_env[key] == "0"
         else:
-            assert key not in env and key not in worker_env
+            assert key not in worker_env
+            # A standalone SGLang server may use driver-only overrides.
+            if "SGLANG_E2E_MODEL_PATH" not in env:
+                assert key not in env
