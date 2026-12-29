@@ -1,6 +1,7 @@
 """Exercise offline staging without importing any training dependencies."""
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -75,3 +76,27 @@ def test_unsafe_cache_fails_closed(tmp_path, unsafe):
         (home / "models").symlink_to(root)
     with pytest.raises(ValueError):
         ppu_staging.stage(["gsm8k"], root, home)
+
+
+@pytest.mark.parametrize("chat", [True, False])
+def test_sglang_stages_offline_model_and_scopes_triton_to_chat(monkeypatch, chat):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    filename = "tests/e2e/sglang/" + ("test_chat_input_ids_equivalence.py" if chat else "test_dp_aware_routing.py")
+    env = {"PPU_UT_ROOT": "/nas_aisw/test"}
+    stage, check, launch = Mock(), Mock(), Mock()
+    monkeypatch.setattr(ppu_staging.os, "environ", env)
+    monkeypatch.setattr(Path, "resolve", lambda path, **kwargs: path)
+    monkeypatch.setattr(ppu_staging, "stage", stage)
+    monkeypatch.setattr(ppu_staging, "check_devices", check)
+    monkeypatch.setattr(ppu_staging.os, "execv", launch)
+
+    ppu_staging.main(filename)
+    inputs = ("Qwen3-0.6B",) if chat else ("Qwen3-0.6B", "gsm8k")
+    stage.assert_called_once_with(inputs, Path("/nas_aisw/test"), Path("/root"))
+    check.assert_called_once_with(2)
+    launch.assert_called_once()
+    assert launch.call_args.args[1][-1] == filename
+    assert env["HF_HUB_OFFLINE"] == "1"
+    assert env.get("SGLANG_E2E_MODEL_PATH") == ("/root/models/Qwen3-0.6B" if chat else None)
+    for key in ("SGLANG_ENABLE_DETERMINISTIC_FLASHINFER_BI_KERNELS", "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM"):
+        assert env.get(key) == ("0" if chat else None)

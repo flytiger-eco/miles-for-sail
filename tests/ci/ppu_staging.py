@@ -41,6 +41,13 @@ _DATASETS = {
     "aime-2024": ("1c625e328db94ec7ef7ff169016b097c468d60b9", ("aime-2024.jsonl",)),
 }
 
+# Use Triton for deterministic inference. The PPU FlashInfer wheel lacks
+# batch_invariant and DeepGEMM does not support this BF16 NN layout.
+_DETERMINISTIC_ENV = {
+    "SGLANG_ENABLE_DETERMINISTIC_FLASHINFER_BI_KERNELS": "0",
+    "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM": "0",
+}
+
 
 def _inventory(root, names):
     # Preserve nested NAS layouts. Never follow links to inputs outside the cache.
@@ -139,6 +146,11 @@ def main(filename):
     os.environ["MILES_SCRIPT_EXTRA_ENV_VARS"] = json.dumps(env)
     os.environ["MILES_SCRIPT_MODEL_DIR"] = str(home / "models")
     os.environ["MILES_SCRIPT_DATA_DIR"] = str(home / "datasets")
+    if recipe.filename == "tests/e2e/sglang/test_chat_input_ids_equivalence.py":
+        # This standalone server needs the local model path to bypass snapshot_download.
+        (model,) = STAGED_INPUTS[recipe.filename]
+        os.environ["SGLANG_E2E_MODEL_PATH"] = str(home / "models" / model)
+        os.environ.update(_DETERMINISTIC_ENV)
     os.execv(sys.executable, [sys.executable, "-u", recipe.filename])
 
 

@@ -1,6 +1,7 @@
 import os
 
 from tests.ci.ci_register import register_cuda_ci, register_rocm_ci
+from tests.utils.dirs import get_test_data_dir, get_test_model_dir
 
 import miles.utils.external_utils.command_utils.legacy as U
 
@@ -11,21 +12,24 @@ register_rocm_ci(est_time=500, suite="stage-c-4-gpu-mi350", labels=["weight-upda
 # protocol is open to it. disk-delta is the one that reconciles the stream
 # against the checkpoint's own bytes, which is what makes it worth a case.
 
+MODEL_DIR = get_test_model_dir()
+DATA_DIR = get_test_data_dir()
 MODEL_NAME = "Qwen3-0.6B"
 NUM_GPUS = 4
 
 
 def prepare():
-    U.exec_command_cpu("mkdir -p /root/models /root/datasets")
-    U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir /root/models/{MODEL_NAME}")
-    U.hf_download_dataset("zhuzilin/gsm8k")
+    if os.environ.get("HF_HUB_OFFLINE") != "1":
+        U.exec_command_cpu(f"mkdir -p {MODEL_DIR} {DATA_DIR}")
+        U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir {MODEL_DIR}/{MODEL_NAME}")
+        U.hf_download_dataset("zhuzilin/gsm8k", data_dir=DATA_DIR)
 
 
 def execute():
-    ckpt_args = f"--hf-checkpoint /root/models/{MODEL_NAME} "
+    ckpt_args = f"--hf-checkpoint {MODEL_DIR}/{MODEL_NAME} "
 
     rollout_args = (
-        "--prompt-data /root/datasets/gsm8k/train.parquet "
+        f"--prompt-data {DATA_DIR}/gsm8k/train.parquet "
         "--input-key messages "
         "--label-key label "
         "--apply-chat-template "

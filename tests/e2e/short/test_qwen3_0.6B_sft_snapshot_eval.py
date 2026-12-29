@@ -13,6 +13,7 @@ import os
 
 import pandas as pd
 from tests.ci.ci_register import register_cuda_ci, register_rocm_ci
+from tests.utils.dirs import get_test_data_dir, get_test_model_dir
 from transformers import AutoTokenizer
 
 from miles.utils.external_utils import command_utils
@@ -26,25 +27,27 @@ register_cuda_ci(
 )
 register_rocm_ci(est_time=300, suite="stage-c-2-gpu-mi350", labels=["short", "eval", "megatron"])
 
+MODEL_DIR = get_test_model_dir()
+DATA_DIR = get_test_data_dir()
 MODEL_NAME = "Qwen3-0.6B"
 MODEL_TYPE = "qwen3-0.6B"
 NUM_GPUS = 2
-SFT_DATA = "/root/datasets/gsm8k_sft_qwen3/train.parquet"
-EVAL_DATA = "/root/datasets/gsm8k_sft_qwen3/eval.parquet"
+SFT_DATA = f"{DATA_DIR}/gsm8k_sft_qwen3/train.parquet"
+EVAL_DATA = f"{DATA_DIR}/gsm8k_sft_qwen3/eval.parquet"
 
 
 def _write_datasets():
     os.makedirs(os.path.dirname(SFT_DATA), exist_ok=True)
-    tokenizer = AutoTokenizer.from_pretrained(f"/root/models/{MODEL_NAME}")
+    tokenizer = AutoTokenizer.from_pretrained(f"{MODEL_DIR}/{MODEL_NAME}")
 
-    train = pd.read_parquet("/root/datasets/gsm8k/train.parquet")
+    train = pd.read_parquet(f"{DATA_DIR}/gsm8k/train.parquet")
     messages = [
         [*(dict(m) for m in row["messages"]), {"role": "assistant", "content": f"\\boxed{{{row['label']}}}"}]
         for row in train.to_dict("records")
     ]
     pd.DataFrame({"messages": messages, "label": train["label"]}).to_parquet(SFT_DATA)
 
-    test = pd.read_parquet("/root/datasets/gsm8k/test.parquet").head(256)
+    test = pd.read_parquet(f"{DATA_DIR}/gsm8k/test.parquet").head(256)
     prompts = [
         tokenizer.apply_chat_template(
             [dict(m) for m in row["messages"]], tokenize=False, add_generation_prompt=True, enable_thinking=False
@@ -55,16 +58,17 @@ def _write_datasets():
 
 
 def prepare():
-    U = command_utils.default_config().create_backend()
-    U.exec_command_cpu("mkdir -p /root/models /root/datasets")
-    U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir /root/models/{MODEL_NAME}")
-    U.hf_download_dataset("zhuzilin/gsm8k")
+    if os.environ.get("HF_HUB_OFFLINE") != "1":
+        U = command_utils.default_config().create_backend()
+        U.exec_command_cpu(f"mkdir -p {MODEL_DIR} {DATA_DIR}")
+        U.exec_command_cpu(f"hf download Qwen/{MODEL_NAME} --local-dir {MODEL_DIR}/{MODEL_NAME}")
+        U.hf_download_dataset("zhuzilin/gsm8k", data_dir=DATA_DIR)
     _write_datasets()
 
 
 def execute():
     U = command_utils.default_config().create_backend()
-    ckpt_args = f"--hf-checkpoint /root/models/{MODEL_NAME} " f"--ref-load /root/models/{MODEL_NAME} "
+    ckpt_args = f"--hf-checkpoint {MODEL_DIR}/{MODEL_NAME} --ref-load {MODEL_DIR}/{MODEL_NAME} "
 
     sft_args = (
         "--debug-train-only "
