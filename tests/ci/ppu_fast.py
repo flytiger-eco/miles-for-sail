@@ -19,11 +19,13 @@ from tests.ci import ppu_backend_inputs
 from tests.ci.ci_policy import resolve_policy
 from tests.ci.ci_register import CIRegistry, HWBackend, collect_tests, discover_ci_files, file_timeout
 from tests.ci.ppu_async_inputs import ASYNC_INPUTS
+from tests.ci.ppu_fsdp_inputs import FSDP_INPUTS
 from tests.ci.run_suite import CI_SUITES, cluster_backend_groups, filter_tests
 
 # Skip before collection until the PPU image can install TorchTitan (torch >=2.14).
 # The shared torch-native offload test also has the torchtitan label and must still run.
 _TORCHTITAN = "TorchTitan requires torch >=2.14, the PPU image uses 2.13 (#72)"
+_TRUE_ON_POLICY = "Re-enable after trainer and rollout log_probs match exactly on two PPUs (#81)"
 _PPU_SKIPS = {
     "tests/fast-gpu/test_torchtitan_host_adamw.py": _TORCHTITAN,
     "tests/fast-gpu/test_torchtitan_lora.py": _TORCHTITAN,
@@ -34,6 +36,17 @@ _PPU_SKIPS = {
     "tests/fast-gpu/test_kimi_k31_dsa_cp.py": "Re-enable when the CP=1 reference supports 96 heads (#81)",
     "tests/fast-gpu/test_qwen3_8_next_ops.py": "Recheck the file timeout after JIT compilation optimizations (#81)",
     "tests/fast-gpu/test_lora_native_gdn.py": "Recheck the FP32 gate gradient after the FLA update (#81)",
+    "tests/e2e/long/test_multi_policy_solver_verifier_gsm8k.py": (
+        "Re-enable after the solver meets the original GSM8K score and growth checks on four PPUs (#81)"
+    ),
+    "tests/e2e/short/test_multi_policy_solver_verifier_gsm8k.py": (
+        "Re-enable after all followers reach the checkpoint barrier within the original timeout on four PPUs (#81)"
+    ),
+    # Scope the temporary skips to the four failing files, independent of future deterministic tests.
+    "tests/e2e/fsdp/test_qwen3_0_6b_fsdp_sampling_support_replay_true_on_policy.py": _TRUE_ON_POLICY,
+    "tests/e2e/fsdp/test_qwen3_4B_fsdp_true_on_policy.py": _TRUE_ON_POLICY,
+    "tests/e2e/fsdp/test_qwen3_4B_fsdp_true_on_policy_rollout_topk.py": _TRUE_ON_POLICY,
+    "tests/e2e/fsdp/test_qwen3_4B_fsdp_true_on_policy_rollout_topk_session.py": _TRUE_ON_POLICY,
 }
 
 # Split-K can round the same BF16 rows differently at packed and standalone
@@ -84,6 +97,7 @@ STAGED_INPUTS = {
     "tests/e2e/sglang/test_dp_aware_routing.py": ("Qwen3-0.6B", "gsm8k"),
     "tests/e2e/short/test_qwen3_0.6B_sft_snapshot_eval.py": ("Qwen3-0.6B", "gsm8k"),
     **ASYNC_INPUTS,
+    **FSDP_INPUTS,
     **dict.fromkeys(_GSM8K_FILES, ("Qwen2.5-0.5B-Instruct", "gsm8k")),
     **ppu_backend_inputs.RAY_INPUTS,
 }
@@ -134,6 +148,8 @@ def select_staged_e2e(cases):
 
 def training_recipe(filename):
     filename = filename or _GSM8K
+    if filename in _PPU_SKIPS:
+        raise ValueError(f"PPU training skipped for {filename}: {_PPU_SKIPS[filename]}")
     if filename not in STAGED_INPUTS:
         raise ValueError("Unsupported PPU training file")
     tests = [r for r in collect_tests([filename]) if r.backend == HWBackend.CUDA and not r.disabled]

@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from tests.ci.ppu_fast import STAGED_INPUTS, check_devices, training_recipe
+from tests.ci.ppu_fsdp_inputs import DETERMINISTIC_FILES
 
 _TOKENIZER = ("config.json", "merges.txt", "tokenizer.json", "tokenizer_config.json", "vocab.json")
 _SINGLE = (*_TOKENIZER, "generation_config.json", "model.safetensors")
@@ -142,6 +143,8 @@ def main(filename):
 
     check_devices(recipe.required_gpus)
     env = {"HF_HUB_OFFLINE": "1", "SGLANG_MEMORY_SAVER_CUDA_GRAPH": "false"}
+    if recipe.filename in DETERMINISTIC_FILES:
+        env.update(_DETERMINISTIC_ENV)
     os.environ.update(env)
     os.environ["MILES_SCRIPT_EXTRA_ENV_VARS"] = json.dumps(env)
     os.environ["MILES_SCRIPT_MODEL_DIR"] = str(home / "models")

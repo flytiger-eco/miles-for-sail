@@ -30,6 +30,8 @@ register_cpu_ci(est_time=1, suite="stage-a-cpu", labels=[])
 def test_async_training_uses_native_registration(monkeypatch, filename, label, devices, minutes):
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     path = f"tests/e2e/{filename}"
+    # Validate the original budgets separately from the temporary PPU skips.
+    monkeypatch.delitem(ppu_fast._PPU_SKIPS, path, raising=False)
     recipe = ppu_fast.training_recipe(path)
     assert recipe.required_gpus == devices
     assert ppu_fast.staged_timeout_minutes(recipe) == minutes
@@ -50,7 +52,16 @@ def test_async_training_cadence_and_combined_labels(monkeypatch):
 
     def selected(cadence, labels, skipped=()):
         cases = ppu_fast.plan_cases(registrations, cadence, labels, skipped)
-        return sorted(case.test.filename for case in cases if case.route == "training")
+        selected_files = {case.test.filename for case in cases}
+        skipped_files = selected_files & {long, short}
+        assert {case.test.filename for case in cases if case.route == "skipped"} == skipped_files
+        assert sorted(ppu_fast.select_staged_e2e(cases)) == sorted(selected_files - skipped_files)
+        for case in cases:
+            if case.test.filename in skipped_files:
+                assert "#81" in case.reason
+                with pytest.raises(ValueError, match="#81"):
+                    ppu_fast.training_recipe(case.test.filename)
+        return sorted(selected_files)
 
     labels = ["run-ci-long", "run-ci-ckpt", "run-ci-megatron", "run-ci-miles-plugin"]
     assert selected("regular", labels) == sorted(ASYNC_INPUTS)
