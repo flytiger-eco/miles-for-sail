@@ -56,6 +56,8 @@ _GSM8K = "tests/e2e/short/test_qwen2.5_0.5B_gsm8k_short.py"
 # These recipes share the original Qwen2.5 checkpoint and GSM8K dataset.
 _GSM8K_FILES = {
     _GSM8K,
+    "tests/e2e/long/test_qwen2.5_0.5B_gsm8k.py",
+    "tests/e2e/long/test_qwen2.5_0.5B_gsm8k_async.py",
     "tests/e2e/lora/test_lora_qwen2.5_0.5B.py",
     "tests/e2e/sglang_config/test_sglang_config.py",
     "tests/e2e/sglang_config/test_sglang_config_mixed_offload.py",

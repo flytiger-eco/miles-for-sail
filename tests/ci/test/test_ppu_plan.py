@@ -55,6 +55,7 @@ def _native_selection(registrations, inputs):
         "run-ci-ckpt",
         "run-ci-fsdp run-ci-weight-update",
         "run-ci-megatron",
+        "run-ci-long",
         "run-ci-short run-ci-mooncake",
         "nightly",
         *ci_policy.SCHEDULE_POLICIES,

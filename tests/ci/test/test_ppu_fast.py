@@ -16,6 +16,10 @@ from tests.ci.ci_register import CIRegistry, HWBackend, register_cpu_ci
 register_cpu_ci(est_time=1, suite="stage-a-cpu", labels=[])
 
 _COMPACT = "tests/e2e/short/test_qwen2.5_0.5B_compact_rollout.py"
+_LONG = {
+    "tests/e2e/long/test_qwen2.5_0.5B_gsm8k.py",
+    "tests/e2e/long/test_qwen2.5_0.5B_gsm8k_async.py",
+}
 _EXTERNAL = "tests/e2e/short/test_qwen2.5_0.5B_external_rollout.py"
 _FOUR_DEVICE_NIGHTLY = {
     "tests/e2e/sglang_config/test_sglang_config.py",
@@ -112,7 +116,7 @@ def test_gsm8k_path_ownership_preserves_other_registered_recipes(monkeypatch):
     monkeypatch.chdir(Path(__file__).resolve().parents[3])
     regs = ppu_fast.collect_tests(sorted(ppu_fast._GSM8K_FILES))
     labels = ["run-ci-short", "run-ci-mooncake"]
-    expected = ppu_fast._GSM8K_FILES - {_COMPACT, _LORA} - _FOUR_DEVICE_NIGHTLY
+    expected = ppu_fast._GSM8K_FILES - {_COMPACT, _LORA} - _FOUR_DEVICE_NIGHTLY - _LONG
     selected = _select_gsm8k(regs, "regular", labels, [])
     assert sorted(selected) == sorted(expected)
     by_label = _select_gsm8k(regs, "regular", labels, [], path_owned=True)
@@ -131,7 +135,8 @@ def test_two_device_gsm8k_recipes_keep_registered_labels_and_cadence(monkeypatch
     assert _select_gsm8k(regs, "regular", ["run-ci-lora"], []) == [_LORA]
     for label in ["run-ci-all", "run-ci-image"]:
         selected = _select_gsm8k(regs, "regular", [label], [])
-        assert sorted(selected) == sorted(ppu_fast._GSM8K_FILES - {_COMPACT} - _FOUR_DEVICE_NIGHTLY)
+        expected = ppu_fast._GSM8K_FILES - {_COMPACT} - _FOUR_DEVICE_NIGHTLY
+        assert sorted(selected) == sorted(expected - _LONG if label == "run-ci-image" else expected)
     assert _COMPACT in _select_gsm8k(regs, "nightly", ["nightly"], [])
 
 
@@ -142,7 +147,22 @@ def test_all_gsm8k_files_follow_stage_exclusions(cron, monkeypatch):
     regs = ppu_fast.collect_tests(files)
     policy = ci_policy.resolve_workflow_inputs("schedule", cron, "[]")
     selected = _select_gsm8k(regs, policy.cadence, policy.raw_labels, policy.skipped_stages)
-    assert sorted(selected) == ([] if cron == "0 15 * * 0" else files)
+    if cron == "0 15 * * 0":
+        assert selected == []
+    elif cron == "0 15 * * 6":
+        assert sorted(selected) == files
+    else:
+        assert sorted(selected) == sorted(set(files) - _LONG)
+
+
+def test_long_training_keeps_the_registration_timeout_and_two_devices(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[3])
+    regs = ppu_fast.collect_tests(sorted(ppu_fast._GSM8K_FILES))
+    assert sorted(_select_gsm8k(regs, "regular", ["run-ci-long"], [])) == sorted(_LONG)
+    recipes = [ppu_fast.training_recipe(file) for file in _LONG]
+    assert all(recipe.required_gpus == 2 for recipe in recipes)
+    assert sorted(ppu_fast.staged_timeout_minutes(recipe) for recipe in recipes) == [143, 176]
+    assert ppu_fast.staged_timeout_minutes(ppu_fast.training_recipe("")) == 60
 
 
 def test_legacy_gsm8k_uses_eight_devices_and_its_registered_labels(monkeypatch):
