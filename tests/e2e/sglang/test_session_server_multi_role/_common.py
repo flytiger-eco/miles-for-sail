@@ -11,6 +11,7 @@ then the normal rollout whose mismatch rates the metric-history gate judges
 """
 
 import argparse
+import os
 from dataclasses import dataclass
 from typing import Literal
 
@@ -107,7 +108,7 @@ def run_one(
     if endpoint == "anthropic" and cfg.anthropic_assistant_text_threshold is not None:
         assistant_text_threshold = cfg.anthropic_assistant_text_threshold
     args = argparse.Namespace(
-        hf_checkpoint=cfg.model_name,
+        hf_checkpoint=os.environ.get("SGLANG_SESSION_MULTI_ROLE_MODEL_PATH", cfg.model_name),
         tito_model=cfg.tito_model,
         sglang_reasoning_parser=cfg.reasoning_parser,
         sglang_tool_call_parser=cfg.tool_call_parser,

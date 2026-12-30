@@ -17,6 +17,7 @@ from pathlib import Path
 
 from tests.ci.ci_policy import resolve_policy
 from tests.ci.ci_register import CIRegistry, HWBackend, collect_tests, discover_ci_files, file_timeout
+from tests.ci.ppu_assets import MODEL_INPUTS
 from tests.ci.ppu_async_inputs import ASYNC_INPUTS
 from tests.ci.run_suite import CI_SUITES, cluster_backend_groups, filter_tests
 
@@ -72,6 +73,7 @@ _GSM8K_FILES = {
 
 # The workflow validates these full paths before allocating a training pod.
 STAGED_INPUTS = {
+    **MODEL_INPUTS,
     "tests/e2e/ckpt/test_qwen3_0.6B_checkpoint_service.py": ("Qwen3-0.6B", "dapo-math-17k"),
     "tests/e2e/ckpt/test_qwen3_0.6B_ckpt.py": ("Qwen3-0.6B", "dapo-math-17k"),
     "tests/e2e/fsdp/test_qwen3_0.6B_fsdp_disk_delta.py": ("Qwen3-0.6B", "gsm8k"),

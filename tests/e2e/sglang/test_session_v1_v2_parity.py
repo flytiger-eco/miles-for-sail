@@ -7,6 +7,8 @@ from tests.ci.ci_register import register_cuda_ci, register_rocm_ci
 from tests.e2e.sglang.utils.sglang_server import start_sglang_server
 from tests.session_parity_utils import V1, V2, assert_agentic_retry_trajectory_parity, run_agentic_retry_trajectories
 
+from miles.platforms import current_platform
+from miles.platforms.sail import SailPlatform
 from miles.utils.test_utils.session_verify_agent import build_initial_messages
 from miles.utils.types import Sample
 
@@ -27,12 +29,13 @@ def sglang_server():
     if _MODEL_PATH_OVERRIDE is None:
         snapshot_download(_MODEL_ID, revision=_MODEL_REVISION, local_dir=_DEFAULT_MODEL_PATH)
 
+    use_triton = os.getenv("MILES_HARDWARE_PLATFORM") == "rocm" or isinstance(current_platform, SailPlatform)
     server = start_sglang_server(
         model_path=_MODEL_PATH,
         enable_deterministic_inference=True,
         extra_args=[
             "--attention-backend",
-            "triton" if os.getenv("MILES_HARDWARE_PLATFORM") == "rocm" else "fa3",
+            "triton" if use_triton else "fa3",
             "--reasoning-parser",
             "qwen3",
             "--tool-call-parser",
