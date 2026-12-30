@@ -15,6 +15,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
+from tests.ci import ppu_backend_inputs
 from tests.ci.ci_policy import resolve_policy
 from tests.ci.ci_register import CIRegistry, HWBackend, collect_tests, discover_ci_files, file_timeout
 from tests.ci.ppu_async_inputs import ASYNC_INPUTS
@@ -82,6 +83,7 @@ STAGED_INPUTS = {
     "tests/e2e/short/test_qwen3_0.6B_sft_snapshot_eval.py": ("Qwen3-0.6B", "gsm8k"),
     **ASYNC_INPUTS,
     **dict.fromkeys(_GSM8K_FILES, ("Qwen2.5-0.5B-Instruct", "gsm8k")),
+    **ppu_backend_inputs.RAY_INPUTS,
 }
 
 
@@ -97,6 +99,13 @@ def _route(test: CIRegistry, backend: str, path_owned: bool) -> PlannedCase:
     filename = test.filename
     if filename in _PPU_SKIPS:
         return PlannedCase(test, backend, "skipped", _PPU_SKIPS[filename])
+    if filename in ppu_backend_inputs.KUBERNETES_FILES:
+        return PlannedCase(
+            test,
+            backend,
+            "pending",
+            "Requires an isolated Helm workbench and PPU resource mapping for Kubernetes (#72)",
+        )
     if backend != "ray":
         return PlannedCase(test, backend, "pending", "PPU Kubernetes execution needs validation (#72)")
     if filename.startswith("tests/fast-gpu/"):
