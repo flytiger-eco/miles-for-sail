@@ -1,5 +1,6 @@
 """Exercise offline staging without importing any training dependencies."""
 
+import hashlib
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -16,17 +17,27 @@ def _cache(root, name):
     cache.mkdir(parents=True)
     _, files = (ppu_staging._MODELS | ppu_staging._DATASETS)[name]
     for file in files:
+        (cache / file).parent.mkdir(exist_ok=True)
         (cache / file).write_text("cached")
     return cache
 
 
-def test_all_training_inputs_are_pinned_and_copied_to_pod(tmp_path):
+def test_all_training_inputs_are_pinned_and_copied_to_pod(tmp_path, monkeypatch):
     root = tmp_path / "nas"
     home = tmp_path / "pod"
+    home.mkdir()
     names = {name for inputs in ppu_fast.STAGED_INPUTS.values() for name in inputs}
     assets = ppu_staging._MODELS | ppu_staging._DATASETS
     for name in names:
         assert len(assets[name][0]) == 40
+        if name in ppu_staging._LARGE_MODELS:
+            assert ppu_staging.CHECKPOINT_BYTES[name] > 0
+            monkeypatch.setitem(ppu_staging.CHECKPOINT_BYTES, name, len(assets[name][1]) * len(b"cached"))
+        scripts = [file for file in assets[name][1] if file.endswith(".py")]
+        if scripts:
+            assert len(ppu_staging.MODEL_CODE_SHA256[name]) == 64
+            test_digest = hashlib.sha256(hashlib.sha256(b"cached").digest() * len(scripts))
+            monkeypatch.setitem(ppu_staging.MODEL_CODE_SHA256, name, test_digest.hexdigest())
         _cache(root, name)
     ppu_staging.stage(names, root, home)
     for name in names:
@@ -100,3 +111,99 @@ def test_sglang_stages_offline_model_and_scopes_triton_to_chat(monkeypatch, chat
     assert env.get("SGLANG_E2E_MODEL_PATH") == ("/root/models/Qwen3-0.6B" if chat else None)
     for key in ("SGLANG_ENABLE_DETERMINISTIC_FLASHINFER_BI_KERNELS", "SGLANG_BATCH_INVARIANT_OPS_ENABLE_MM_DEEPGEMM"):
         assert env.get(key) == ("0" if chat else None)
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_partial_checkpoint_fills_only_verified_missing_shards(tmp_path, monkeypatch, truncated):
+    root, home = tmp_path / "nas", tmp_path / "pod"
+    home.mkdir()
+    name = "Qwen3-30B-A3B-5layer"
+    checkpoint = _cache(root, name)
+    filename = "model-00016-of-00016.safetensors"
+    (checkpoint / filename).unlink()
+    revision, files = ppu_staging._MODELS[name]
+    monkeypatch.setitem(ppu_staging.CHECKPOINT_BYTES, name, len(files) * len(b"cached"))
+    destination = home / "models" / name
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv[0])
+        if argv[0] == "hf":
+            assert argv == [
+                "hf",
+                "download",
+                "fzyzcjy/Qwen3-30B-A3B-5layer",
+                filename,
+                "--repo-type",
+                "model",
+                "--revision",
+                revision,
+                "--local-dir",
+                destination,
+            ]
+            assert kwargs["env"]["HF_HUB_OFFLINE"] == "0"
+            (destination / filename).write_bytes(b"x" if truncated else b"cached")
+        else:
+            assert argv == ["rsync", "--ignore-existing", destination / filename, checkpoint]
+
+    monkeypatch.setattr(ppu_staging.subprocess, "run", run)
+    if truncated:
+        with pytest.raises(ValueError, match="Checkpoint size mismatch"):
+            ppu_staging.stage([name], root, home)
+        assert calls == ["hf"]
+    else:
+        ppu_staging.stage([name], root, home)
+        assert calls == ["hf", "rsync"]
+
+
+def test_refuse_large_checkpoint_if_pod_has_insufficient_space(tmp_path, monkeypatch):
+    root, home = tmp_path / "nas", tmp_path / "pod"
+    name = "Kimi-K2.5-2layer"
+    _cache(root, name)
+    monkeypatch.setattr(ppu_staging.shutil, "disk_usage", lambda path: Mock(free=1))
+    with pytest.raises(ValueError, match="Insufficient pod storage"):
+        ppu_staging.stage([name], root, home)
+    assert not home.exists()
+
+
+def test_cookbook_refuses_linked_split_directory(tmp_path):
+    cache = tmp_path / "nas" / "openai-gsm8k"
+    cache.mkdir(parents=True)
+    (cache / "main").symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="Unexpected NAS entry"):
+        ppu_staging.stage(["openai-gsm8k"], tmp_path / "nas", tmp_path / "pod")
+
+
+def test_missing_cookbook_split_downloads_from_original_repository(tmp_path, monkeypatch):
+    root, home = tmp_path / "nas", tmp_path / "pod"
+    name = "openai-gsm8k"
+    cache = _cache(root, name)
+    split = "main/train-00000-of-00001.parquet"
+    (cache / split).unlink()
+    run = Mock()
+    monkeypatch.setattr(ppu_staging.subprocess, "run", run)
+    ppu_staging.stage([name], root, home)
+    run.assert_called_once()
+    assert run.call_args.args[0] == [
+        "hf",
+        "download",
+        "openai/gsm8k",
+        split,
+        "--repo-type",
+        "dataset",
+        "--revision",
+        ppu_staging._DATASETS[name][0],
+        "--local-dir",
+        home / "datasets" / name,
+    ]
+    assert not (cache / split).exists()
+
+
+def test_refuse_modified_custom_model_code(tmp_path, monkeypatch):
+    root, home = tmp_path / "nas", tmp_path / "pod"
+    home.mkdir()
+    name = "Kimi-K2.5-2layer"
+    _cache(root, name)
+    monkeypatch.setitem(ppu_staging.CHECKPOINT_BYTES, name, len(ppu_staging._MODELS[name][1]) * len(b"cached"))
+    with pytest.raises(ValueError, match="Unexpected Python code"):
+        ppu_staging.stage([name], root, home)

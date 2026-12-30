@@ -13,6 +13,8 @@ from tests.e2e.sglang.utils.sglang_server import start_sglang_server
 from tests.fast.fixtures.sglang_config_fixtures import make_sglang_config
 
 from miles.backends.megatron_utils.megatron_config import MegatronConfig
+from miles.platforms import current_platform
+from miles.platforms.sail import SailPlatform
 from miles.rollout.session.config import compute_session_server_config
 from miles.rollout.session.samples.codec import decode_samples_and_merge_input_sample
 from miles.rollout.session.server import SessionServer
@@ -42,7 +44,9 @@ _HTTP_TIMEOUT_SECS = 120.0
 def sglang_server():
     assert torch.cuda.is_available()
     assert torch.cuda.device_count() >= 2
-    assert "H200" in torch.cuda.get_device_name(0)
+    # FA3 is Hopper-only. Use deterministic Triton attention on the PPU.
+    is_sail = isinstance(current_platform, SailPlatform)
+    assert ("M890" if is_sail else "H200") in torch.cuda.get_device_name(0)
     if _MODEL_PATH_OVERRIDE is None:
         snapshot_download(_MODEL_ID, revision=_MODEL_REVISION, local_dir=_DEFAULT_MODEL_PATH)
 
@@ -52,7 +56,7 @@ def sglang_server():
             "--tp",
             "2",
             "--attention-backend",
-            "fa3",
+            "triton" if is_sail else "fa3",
             "--enable-return-routed-experts",
             "--mem-fraction-static",
             "0.7",

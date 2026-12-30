@@ -56,7 +56,7 @@ def _args() -> ScriptArgs:
             "--ci-disable-logprobs-checker "
             "--check-lora-weight-equal "
         )
-        + ("--sglang-attention-backend triton " if os.getenv("MILES_HARDWARE_PLATFORM") == "rocm" else ""),
+        + ("--sglang-attention-backend triton " if os.getenv("MILES_HARDWARE_PLATFORM") in ("rocm", "ppu") else ""),
     )
 
 

@@ -52,7 +52,8 @@ def _args() -> ScriptArgs:
             "--check-weight-update-skip-list visual. audio. "
             "--ci-disable-logprobs-checker "
             "--offload-train-target cpu "
-        ),
+        )
+        + ("--sglang-attention-backend triton " if os.getenv("MILES_HARDWARE_PLATFORM") == "ppu" else ""),
     )
 
 

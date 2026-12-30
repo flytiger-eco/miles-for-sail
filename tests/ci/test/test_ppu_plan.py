@@ -8,6 +8,7 @@ import pytest
 
 from tests.ci import ci_policy, ppu_fast, run_suite
 from tests.ci.ci_register import HWBackend, collect_tests, discover_ci_files, register_cpu_ci
+from tests.ci.ppu_session_inputs import SESSION_INPUTS
 
 register_cpu_ci(est_time=2, suite="stage-a-cpu", labels=[])
 
@@ -58,6 +59,7 @@ def _native_selection(registrations, inputs):
         "run-ci-long",
         "run-ci-short run-ci-mooncake",
         "nightly",
+        "nightly run-on-ray run-ci-long",
         *ci_policy.SCHEDULE_POLICIES,
     ],
 )
@@ -166,7 +168,8 @@ def test_sglang_uses_qwen3_and_stages_gsm8k_only_for_routing(registrations, monk
     chat = "tests/e2e/sglang/test_chat_input_ids_equivalence.py"
     routing = "tests/e2e/sglang/test_dp_aware_routing.py"
     cases = ppu_fast.plan_cases(registrations, "regular", ["run-ci-sglang"], [], path_owned=True)
-    assert sorted(ppu_fast.select_staged_e2e(cases)) == [chat, routing]
+    sessions = {filename for filename in SESSION_INPUTS if filename.startswith("tests/e2e/sglang/")}
+    assert sorted(ppu_fast.select_staged_e2e(cases)) == sorted({chat, routing, *sessions})
     assert not ppu_fast.select_files(cases)
     assert ppu_fast.STAGED_INPUTS[chat] == ("Qwen3-0.6B",)
     assert ppu_fast.STAGED_INPUTS[routing] == ("Qwen3-0.6B", "gsm8k")
